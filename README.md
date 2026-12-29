@@ -176,7 +176,7 @@ python -m pytest tests/test_review.py tests/test_engine_contracts.py tests/tenho
 TENHOU_XML_DIR=/path/to/xml python -m pytest tests/tenhou_replay/ -v
 ```
 
-Synthetic XML and negative controls ship with the project. The local 2026-12-29 regression run covered 1,093 Tenhou matches (8,578 hands) and 200 RiichiLab matches (1,963 hands). The fixed samples passed after corrections. See the [sampling method, first-run discrepancies and limits (Chinese)](docs/CORPUS-CN.md).
+Synthetic XML and negative controls ship with the project. The local 2026-12-29 regression run covered 1,093 Tenhou matches (8,578 hands) and 200 RiichiLab matches (1,963 hands). The fixed samples passed after corrections. See the [sampling method, first-run discrepancies and limits (Chinese)](https://github.com/YarrowRen/MahjongCLI/blob/v1.3.0/docs/CORPUS-CN.md).
 
 External data and manifests stay local. Pytest checks standalone logs and one match per available mode and source. Without local data only external checks are skipped. An explicitly configured empty directory raises an error. Replay the full local manifests with `python -m tests.corpus.run tenhou --reuse` or `python -m tests.corpus.run mjai --reuse`.
 

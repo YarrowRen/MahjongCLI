@@ -175,3 +175,59 @@ def test_four_kans_and_nine_gate_waits():
     score = calculate_score(hand, hand.closed_tiles[-1], False, 28, 27, False, [], [])
     assert score.yaku == [("四槓子", 13)]
     assert score.ron_payment == 32000
+
+
+@pytest.mark.parametrize("source", ["tenhou", "mjai"])
+def test_compact_keeps_only_selected_content_and_preserves_splits(tmp_path, source):
+    from .compact import compact
+
+    source_dir = tmp_path / "raw"
+    source_dir.mkdir()
+    output = tmp_path / "compact"
+    splits = {}
+    for idx, split in enumerate(("dev", "validation")):
+        raw = f"selected game {idx}".encode()
+        archive = f"{idx}.zip"
+        with ZipFile(source_dir / archive, "w") as z:
+            z.writestr("game", gzip.compress(raw) if idx else raw)
+            z.writestr("unused", "not selected")
+        splits[split] = [
+            dict(archive=archive, name="game", mode="4S", sha256=hashlib.sha256(raw).hexdigest())
+        ]
+    manifest = json.dumps(dict(source=source, splits=splits))
+    path = source_dir / "selection.json"
+    path.write_text(manifest)
+    count, size = compact(source_dir, output, max_mib=1)
+    assert count == 2 and size == sum(p.stat().st_size for p in output.iterdir())
+    assert path.read_text() == manifest
+    saved = json.loads((output / "selection.json").read_text())
+    with ZipFile(output / "selected.zip") as z:
+        assert len(z.namelist()) == 2
+        for idx, split in enumerate(splits):
+            (row,) = saved["splits"][split]
+            assert row["sha256"] == splits[split][0]["sha256"]
+            assert z.read(row["name"]) == f"selected game {idx}".encode()
+    with pytest.raises(ValueError, match="--reuse"):
+        inventory(output, source)
+    with pytest.raises(FileExistsError):
+        compact(source_dir, output)
+
+
+def test_compact_does_not_install_invalid_or_oversized_exports(tmp_path):
+    from .compact import compact
+
+    with ZipFile(tmp_path / "input.zip", "w") as z:
+        z.writestr("game", b"data")
+    row = dict(archive="input.zip", name="game", sha256="bad")
+    output = tmp_path / "output"
+    for error, digest in [
+        ("Content differs", "bad"),
+        ("exceeds", hashlib.sha256(b"data").hexdigest()),
+    ]:
+        row["sha256"] = digest
+        (tmp_path / "selection.json").write_text(
+            json.dumps(dict(source="tenhou", splits={"dev": [row]}))
+        )
+        with pytest.raises(ValueError, match=error):
+            compact(tmp_path, output, max_mib=0)
+        assert not output.exists()

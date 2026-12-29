@@ -1,14 +1,14 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "riichi-mahjong-cli"
-version = "1.2.4"
+version = "1.3.0"
 description = "Terminal CLI Japanese Riichi Mahjong game"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = "MIT"
 dependencies = [
     "rich>=13.0.0",
 ]

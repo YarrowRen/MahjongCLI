@@ -43,6 +43,9 @@ def read_entry(z, name):
 
 
 def inventory(root, source):
+    manifest = root / "selection.json"
+    if manifest.is_file() and json.loads(manifest.read_text(encoding="utf-8")).get("compact"):
+        raise ValueError("Fixed regression sample. Use --reuse or supply full archives via --root")
     counts = Counter()
     seen, contents = set(), set()
     rows = []

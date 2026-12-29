@@ -19,7 +19,7 @@
 
 ## 数据来源与选择
 
-- [天凤官方排名页](https://tenhou.net/ranking.html)提供天凤位对局归档。按项目方确认的个人非营利开源开发许可本地使用。参阅[官方使用说明](https://tenhou.net/sc/raw/)。代码不自动抓取。原始文件、对应索引、失败详情仅留在已忽略的 `tests/xml/`。没有相应用途许可时，可运行合成用例或下述独立来源。
+- [天凤官方排名页](https://tenhou.net/ranking.html)提供天凤位对局归档。按项目方确认的个人非营利开源开发许可本地使用。参阅[官方使用说明](https://tenhou.net/sc/raw/)。代码不自动抓取。原始归档仅临时使用，精简后的固定回归集、对应清单和失败详情放在 Git 忽略的 `tests/xml/`。没有相应用途许可时，可运行合成用例或下述独立来源。
 - 从 11 个官方归档扫描 31,231 个文件，按对局标识去除观察座位后缀，并以解压内容 SHA-256 复核。去掉 73 个重复，剩余 31,158 场。三麻东风 216、三麻半庄 22,718、四麻东风 1,351、四麻半庄 6,873。限制为有赤、允许食断的通常段位桌。入选年份覆盖 2017 至 2026 年，未将早期 2009 至 2011 年的旧格式归档混入本批。
 - 用固定种子 `ranked-v1` 对内容摘要排序，四种模式各取 200 场，验证集避开各归档开头试跑的 34 个位置。剩余场次按原始记录中的事件标签贪心补样，每项以 8 场为目标，同场允许命中多个标签。罕见事件不足时保留实际数量。专项目的是发现错误，不能用来估算常规对局出错率。
 - [RiichiLab (riichi.dev)](https://riichi.dev/games/downloads) 的公开 AI 排位对局依据 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) 使用，见[授权日期与条款](https://riichi.dev/terms)。按[官方归档索引](https://logs.riichi.dev/archives/mjai/v1/latest.json)核对两份 ZIP 的 SHA-256。42,673 场中 599 场标有断线或处罚，按预设条件单独排除。抽取 200 场，将 MJAI 转换为内部动作并汇总验证统计。没有分发原始对局。
@@ -36,12 +36,23 @@ python -m tests.corpus.run tenhou --reuse --split challenge
 python -m pytest -q -rs
 ```
 
-全新环境可将有权使用的天凤 ZIP 放入 `tests/xml/tenhou/`，将两个不同日期的 RiichiLab CC BY 日归档放入 `tests/xml/mjai/`。这两类 ZIP 各放一个目录，保留内部压缩文件，无需逐个解压。以下命令重建本地清单并执行验证，会更新同名的 `selection.json`。
+## 存储与重新抽样
+
+本地只长期保留一套回归集。天凤与 RiichiLab 的格式不同，各用一个 `selected.zip` 和一份 `selection.json`。运行上面的 `--reuse` 命令即可复测。清单保留原始抽样统计和各场内容摘要。精简包禁止再次抽样，以免把已验证的样本当成新数据。
+
+需要新样本时，重新获取有权使用的天凤 ZIP 和两个不同日期的 RiichiLab 日归档。将原始归档临时放在仓库外的两个独立目录中。以下示例假设 `RAW` 指向该临时根目录，`NEXT` 指向新建回归集的暂存根目录。
 
 ```bash
-python -m tests.corpus.run tenhou --per-mode 200 --rare 8 --holdout 25
-python -m tests.corpus.run mjai --per-mode 100
+python -m tests.corpus.run tenhou --root "$RAW/tenhou" --per-mode 200 --rare 8 --holdout 25
+python -m tests.corpus.run mjai --root "$RAW/mjai" --per-mode 100
+for source in tenhou mjai; do
+    python -m tests.corpus.compact "$RAW/$source" "$NEXT/$source" --max-mib 8
+    python -m tests.corpus.run "$source" --root "$NEXT/$source" --reuse
+    cmp "$RAW/$source/report-all.json" "$NEXT/$source/report-all.json"
+done
 ```
+
+`compact` 按清单导出所有分组，逐场核对解压内容的 SHA-256。目标目录须为新路径。`--max-mib` 是可选的单来源 ZIP 与清单合计上限，超限会停止导出，不会删减样本。两份报告均与原始归档的结果一致后，用暂存集替换本地 `tests/xml/`，清理本轮临时归档和旧回归集。工具本身不会删除输入。
 
 - `--root` 可指定其他归档目录。使用替代目录时自行控制本地文件可见性。`--per-mode` 为含验证集的每模式偶数配额。四种模式不足、缺失样本、格式错误、摘要变化、空分组均不得记作通过。额外的 `--holdout` 是每种模式的上限，至少需有一场未使用样本。
 - `report-all.json` 或 `report-分组名.json` 包含场、局、事件、失败场和失败局计数。失败的 `split` 与从零开始的 `index` 对应本地清单的 `splits[split][index]`。`hand` 从零开始，空值表示文件级错误。验证每局都用该局 INIT 重新构造开局，同时比对上一局结算推导的下一局状态，避免一次错误遮蔽后续结果。
