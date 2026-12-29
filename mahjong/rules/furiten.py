@@ -8,7 +8,6 @@ Three types:
 
 from typing import List, Set
 
-from mahjong.core.tile import Tile, tiles_to_34_array
 from mahjong.core.hand import Hand
 from mahjong.rules.agari import get_waiting_tiles
 

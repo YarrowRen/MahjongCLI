@@ -3,7 +3,7 @@
 import random
 from typing import List, Optional
 
-from .tile import Tile, ALL_TILES_136, next_tile_index
+from .tile import Tile, next_tile_index
 
 
 class Wall:
@@ -39,7 +39,6 @@ class Wall:
 
         # Dora state
         self._dora_revealed = 1  # Start with 1 dora indicator revealed
-        self._dora_revealed_limit = None
         self._rinshan_drawn = 0  # How many rinshan tiles have been drawn
 
     @classmethod
@@ -52,7 +51,6 @@ class Wall:
         wall.live_wall = list(live_wall_tiles)
         wall.dead_wall = list(dead_wall_tiles)
         wall._dora_revealed = max(1, min(dora_revealed, 5))
-        wall._dora_revealed_limit = wall._dora_revealed
         wall._rinshan_drawn = 0
         return wall
 
@@ -71,22 +69,25 @@ class Wall:
             return self.live_wall.pop(0)
         return None
 
+    @property
+    def can_replace(self) -> bool:
+        return self.remaining > 0 and self._rinshan_drawn < (8 if self.is_sanma else 4)
+
     def draw_rinshan(self) -> Optional[Tile]:
-        """Draw a replacement tile from the dead wall (for kan)."""
-        if self._rinshan_drawn < 4:
-            tile = self.dead_wall[13 - self._rinshan_drawn]
-            self._rinshan_drawn += 1
-            return tile
-        return None
+        """Consume one replacement, moving the last live tile behind the queue.
+
+        Sanma shares the queue between north extractions and kans. Four
+        additional replacement positions come from the tail of the live wall.
+        """
+        if not self.can_replace:
+            return None
+        tile = self.dead_wall.pop()
+        self.dead_wall.insert(10, self.live_wall.pop())
+        self._rinshan_drawn += 1
+        return tile
 
     def reveal_new_dora(self):
-        """Reveal a new dora indicator (after kan)."""
-        # Kan reduces live wall by 1 to keep dead wall at 14 tiles.
-        if self.live_wall:
-            self.live_wall.pop()
-        if self._dora_revealed_limit is not None:
-            if self._dora_revealed >= self._dora_revealed_limit:
-                return
+        """Flipping an indicator does not consume a second live tile."""
         if self._dora_revealed < 5:
             self._dora_revealed += 1
 

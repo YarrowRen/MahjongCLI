@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import List, Optional
 
-from mahjong.core.tile import Tile
 from mahjong.core.meld import Meld
+from mahjong.core.tile import Tile
 
 
 class ActionType(Enum):

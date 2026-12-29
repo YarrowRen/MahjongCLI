@@ -4,11 +4,10 @@ Each yaku function takes a HandContext and returns (yaku_name, han_value) or Non
 """
 
 from dataclasses import dataclass, field
-from typing import List, Tuple, Optional, Set
+from typing import List, Optional, Tuple
 
-from mahjong.core.tile import Tile, YAOCHU_INDICES, tiles_to_34_array
 from mahjong.core.meld import Meld, MeldType
-from mahjong.rules.agari import Decomposition
+from mahjong.core.tile import YAOCHU_INDICES
 
 
 @dataclass
@@ -60,7 +59,15 @@ class HandContext:
         return result
 
 
-YakuResult = Tuple[str, int]  # (name, han)
+YakuResult = Tuple[str, int]  # stable key and han, localized only by the UI
+PIN_FU = "平和"
+BIG_DRAGONS = "大三元"
+BIG_WINDS = "大四喜"
+BONUSES = frozenset(("ドラ", "裏ドラ", "赤ドラ"))
+
+
+def yakuman_count(yaku_list):
+    return sum(value == 13 and name not in BONUSES for name, value in yaku_list)
 
 
 def detect_all_yaku(ctx: HandContext) -> List[YakuResult]:
@@ -82,7 +89,7 @@ def detect_all_yaku(ctx: HandContext) -> List[YakuResult]:
         check_haitei, check_houtei, check_rinshan, check_chankan,
         check_chanta, check_junchan, check_ittsu,
         check_sanshoku_doujun, check_sanshoku_doukou,
-        check_toitoi, check_sanankou,
+        check_toitoi, check_sanankou, check_sankantsu,
         check_honroutou, check_shousangen,
         check_chiitoi, check_honitsu, check_chinitsu,
     ]
@@ -107,9 +114,9 @@ def _check_yakuman(ctx: HandContext) -> List[YakuResult]:
     """Check for yakuman hands."""
     results = []
 
-    if ctx.is_tenhou:
+    if ctx.is_tenhou and ctx.is_tsumo:
         results.append(("天和", 13))
-    if ctx.is_chiihou:
+    if ctx.is_chiihou and ctx.is_tsumo:
         results.append(("地和", 13))
     if ctx.is_kokushi:
         results.append(("国士無双", 13))
@@ -200,9 +207,9 @@ def check_pinfu(ctx: HandContext) -> Optional[YakuResult]:
         if m_type != 'shuntsu':
             continue
         if win == m_idx and m_idx % 9 != 6:  # Not 789 low end
-            return ("平和", 1)
+            return (PIN_FU, 1)
         if win == m_idx + 2 and m_idx % 9 != 0:  # Not 123 high end
-            return ("平和", 1)
+            return (PIN_FU, 1)
 
     return None
 
@@ -270,7 +277,7 @@ def check_yakuhai_chun(ctx: HandContext) -> Optional[YakuResult]:
 
 
 def check_haitei(ctx: HandContext) -> Optional[YakuResult]:
-    if ctx.is_haitei and ctx.is_tsumo:
+    if ctx.is_haitei and ctx.is_tsumo and not ctx.is_rinshan:
         return ("海底摸月", 1)
     return None
 
@@ -280,7 +287,7 @@ def check_houtei(ctx: HandContext) -> Optional[YakuResult]:
     return None
 
 def check_rinshan(ctx: HandContext) -> Optional[YakuResult]:
-    if ctx.is_rinshan:
+    if ctx.is_rinshan and ctx.is_tsumo:
         return ("嶺上開花", 1)
     return None
 
@@ -549,7 +556,7 @@ def check_daisangen(ctx: HandContext) -> Optional[YakuResult]:
     dragon_koutsu = sum(1 for m_type, m_idx in ctx.all_mentsu
                         if m_type == 'koutsu' and 31 <= m_idx <= 33)
     if dragon_koutsu == 3:
-        return ("大三元", 13)
+        return (BIG_DRAGONS, 13)
     return None
 
 
@@ -568,7 +575,7 @@ def check_daisuushii(ctx: HandContext) -> Optional[YakuResult]:
     wind_koutsu = sum(1 for m_type, m_idx in ctx.all_mentsu
                       if m_type == 'koutsu' and 27 <= m_idx <= 30)
     if wind_koutsu == 4:
-        return ("大四喜", 13)
+        return (BIG_WINDS, 13)
     return None
 
 
@@ -600,8 +607,9 @@ def check_ryuuiisou(ctx: HandContext) -> Optional[YakuResult]:
 
 def check_chuuren(ctx: HandContext) -> Optional[YakuResult]:
     """Nine gates (九蓮宝燈). Menzen only, one suit: 1112345678999+1."""
-    if not ctx.is_menzen:
+    if ctx.melds or not ctx.is_menzen or sum(ctx.all_tiles_34) != 14:
         return None
+
     # Determine suit
     suit_start = -1
     for i in range(34):
@@ -634,6 +642,12 @@ def check_chuuren(ctx: HandContext) -> Optional[YakuResult]:
     return ("九蓮宝燈", 13)
 
 
+def check_sankantsu(ctx: HandContext) -> Optional[YakuResult]:
+    if sum(m.is_kan for m in ctx.melds) == 3:
+        return ("三槓子", 2)
+    return None
+
+
 def check_suukantsu(ctx: HandContext) -> Optional[YakuResult]:
     """Four kans (四槓子)."""
     kan_count = sum(1 for m in ctx.melds if m.is_kan)
@@ -649,5 +663,4 @@ def total_han(yaku_list: List[YakuResult]) -> int:
 
 def has_yaku(yaku_list: List[YakuResult]) -> bool:
     """Check if there's at least one real yaku (not just dora)."""
-    dora_names = {"ドラ", "裏ドラ", "赤ドラ"}
-    return any(name not in dora_names for name, _ in yaku_list)
+    return any(name not in BONUSES for name, _ in yaku_list)

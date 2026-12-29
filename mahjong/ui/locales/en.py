@@ -16,6 +16,7 @@ TRANSLATIONS = {
     "msg.goodbye": "Goodbye!",
     "msg.game_exit": "Game exited",
     "msg.round_error": "Round ended abnormally",
+    "replay.invalid": "Invalid or unreadable game log",
     "msg.log_saved": "Game log saved: {path}",
     "msg.session_id": "Session ID: {id}",
 
@@ -27,7 +28,7 @@ TRANSLATIONS = {
     "action.chi": "[C] Chi",
     "action.kan": "[K] Kan",
     "action.kita": "[N] Kita",
-    "action.kyuushu": "[9] 9-Tile Draw",
+    "action.kyuushu": "[q] 9-Tile Draw",
     "action.skip": "[S] Skip",
 
     # === Prompts ===
@@ -47,7 +48,7 @@ TRANSLATIONS = {
     "prompt.action_chi": "c=Chi",
     "prompt.action_kan": "k=Kan",
     "prompt.action_kita": "n=Kita",
-    "prompt.action_kyuushu": "9=9-tiles",
+    "prompt.action_kyuushu": "q=9-tiles",
     "prompt.action_discard": "num=Discard",
     "prompt.action_skip": "s=Skip",
 
@@ -195,6 +196,15 @@ TRANSLATIONS = {
     "yaku.三色同順": "Sanshoku Doujun",
     "yaku.三色同刻": "Sanshoku Doukou",
     "yaku.対対和": "Toitoi",
+    "yaku.三槓子": "Three Kans",
+    "draw.nagashi": "Nagashi Mangan",
+    "prompt.choose_kan": "Choose a kan",
+    "prompt.choose_pon": "Choose a pon",
+    "msg.invalid_discard": "Illegal discard",
+    "msg.log_error": "Could not save game log",
+    "label.offered": "Offered tile",
+    "label.chankan": "Robbing a kan",
+    "label.kita": "North extraction",
     "yaku.三暗刻": "San Ankou",
     "yaku.混老頭": "Honroutou",
     "yaku.小三元": "Shousangen",

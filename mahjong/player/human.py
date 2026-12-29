@@ -6,10 +6,10 @@ from typing import Optional
 from rich.console import Console
 
 from mahjong.engine.action import Action, AvailableActions
-from mahjong.engine.time_control import TimeControl, TIME_CONTROL_PRESETS
-from mahjong.player.base import Player, GameView
-from mahjong.ui.renderer import Renderer
+from mahjong.engine.time_control import TIME_CONTROL_PRESETS, TimeControl
+from mahjong.player.base import GameView, Player
 from mahjong.ui.input_handler import get_player_input
+from mahjong.ui.renderer import Renderer
 
 
 class HumanPlayer(Player):

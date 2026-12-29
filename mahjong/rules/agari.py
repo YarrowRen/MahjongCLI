@@ -4,10 +4,9 @@ Returns all possible decompositions for a winning hand.
 """
 
 from functools import lru_cache
-from typing import List, Tuple, Optional
+from typing import List, Optional, Tuple
 
 from mahjong.core.tile import YAOCHU_INDICES
-
 
 # A decomposition is (head_34, mentsu_list) where mentsu_list is list of (type, index34)
 # type: 'shuntsu' (顺子) or 'koutsu' (刻子)

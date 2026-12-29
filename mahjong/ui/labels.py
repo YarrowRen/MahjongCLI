@@ -28,6 +28,8 @@ def round_label(round_wind: Wind, round_number: int, honba: int = 0) -> str:
 def rank_display(score_result) -> str:
     """Localized score rank name ('满贯', '跳满', '3翻30符', ...)."""
     han, fu = score_result.han, score_result.fu
+    if score_result.yakuman_count > 1:
+        return f"{score_result.yakuman_count}×{t('rank.yakuman')}"
     if han >= 13:
         return t("rank.yakuman")
     if han >= 11:
@@ -36,6 +38,6 @@ def rank_display(score_result) -> str:
         return t("rank.baiman")
     if han >= 6:
         return t("rank.haneman")
-    if han >= 5 or (han >= 4 and fu >= 30) or (han >= 3 and fu >= 60):
+    if score_result.base_points >= 2000:
         return t("rank.mangan")
     return t("rank.han_fu", han=han, fu=fu)

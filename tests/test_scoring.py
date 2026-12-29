@@ -78,14 +78,15 @@ class TestScoreCalculation:
         )
         # Should have yakuhai 東 (seat+round wind) + tsumo
         assert result is not None
-        assert result.han >= 2
+        assert (result.han, result.fu, result.total_points) == (3, 40, 7800)
+        assert dict(result.yaku) == {"門前清自摸和": 1, "自風 東": 1, "場風 東": 1}
 
     def test_no_yaku_returns_none(self):
         """Hand with no yaku should return None."""
         hand = Hand()
         # Open hand with no yakuhai
         from mahjong.core.meld import Meld, MeldType
-        tiles = make_tiles_from_string("234m567p89s")
+        tiles = make_tiles_from_string("234m567p89s西西")
         for t in tiles:
             hand.closed_tiles.append(t)
         pon = Meld(MeldType.PON,
@@ -105,6 +106,14 @@ class TestScoreCalculation:
             dora_tiles_34=[],
             uradora_tiles_34=[],
         )
-        # Open hand with no yaku -> None
-        # (Actually 567s straight might give tanyao if all middle tiles)
-        # This depends on exact tiles, result may or may not be None
+        assert result is None
+
+
+def test_same_limit_prefers_higher_han_decomposition():
+    # 22 + 345 twice, or 55 + 234 twice. Winning 4m is ryanmen only in the latter.
+    hand = Hand()
+    hand.closed_tiles = make_tiles_from_string("22334455m789p123s")
+    win = next(t for t in hand.closed_tiles if t.name == "4m")
+    score = calculate_score(hand, win, True, 28, 27, False, [1, 8+9], [], is_riichi=True)
+    assert (score.total_points, score.han, score.fu) == (12000, 7, 20)
+    assert ("平和", 1) in score.yaku

@@ -1,19 +1,19 @@
-"""Abstract player interface and GameView (read-only information barrier)."""
+"""Abstract player interface and GameView (isolated information snapshots)."""
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
-from mahjong.core.tile import Tile
-from mahjong.core.meld import Meld
 from mahjong.core.hand import Hand
+from mahjong.core.meld import Meld
 from mahjong.core.player_state import Wind
+from mahjong.core.tile import Tile
 from mahjong.engine.action import Action, AvailableActions
 
 
 @dataclass
 class OpponentView:
-    """Read-only view of an opponent (no hidden tiles)."""
+    """Independent view of an opponent (no hidden tiles)."""
     seat: int
     name: str
     score: int
@@ -30,7 +30,7 @@ class OpponentView:
 
 @dataclass
 class GameView:
-    """Read-only view of visible game state.
+    """Independent view of visible game state.
 
     This is the information barrier - players can only see what's
     legally visible. No access to other players' closed tiles or wall.
@@ -55,6 +55,8 @@ class GameView:
 
     # Sanma kita count (self)
     my_kita_count: int = 0
+
+    response_kind: str = "discard"
 
     # Turn info
     last_discard: Optional[Tile] = None
@@ -95,6 +97,7 @@ def build_game_view(
     round_label: str = "",
     last_discard: Optional[Tile] = None,
     last_discard_player: Optional[int] = None,
+    response_kind: str = "discard",
 ) -> GameView:
     """Build a GameView for the given player."""
     me = players[player_idx]
@@ -119,7 +122,7 @@ def build_game_view(
         ))
 
     return GameView(
-        my_hand=me.hand,
+        my_hand=me.hand.clone(),
         my_seat=player_idx,
         my_wind=me.seat_wind,
         my_score=me.score,
@@ -130,8 +133,9 @@ def build_game_view(
         honba=honba,
         riichi_sticks=riichi_sticks,
         remaining_tiles=remaining_tiles,
-        dora_indicators=dora_indicators,
+        dora_indicators=list(dora_indicators),
         round_label=round_label,
         last_discard=last_discard,
         last_discard_player=last_discard_player,
+        response_kind=response_kind,
     )

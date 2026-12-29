@@ -1,9 +1,9 @@
 """Fu (符) calculation for scoring."""
 
-from typing import List, Tuple, Optional
+from typing import List, Tuple
 
-from mahjong.core.tile import YAOCHU_INDICES
 from mahjong.core.meld import Meld, MeldType
+from mahjong.core.tile import YAOCHU_INDICES
 
 
 def calculate_fu(

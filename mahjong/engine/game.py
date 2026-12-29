@@ -2,11 +2,13 @@
 
 from typing import List
 
-from mahjong.core.wall import Wall
 from mahjong.core.player_state import PlayerState, Wind
+from mahjong.core.wall import Wall
 from mahjong.engine.event import EventBus, EventType, GameEvent
-from mahjong.engine.round import RoundState, RoundResult
-from mahjong.engine.time_control import TimeControl, TIME_CONTROL_PRESETS
+from mahjong.engine.progression import should_end
+from mahjong.engine.round import RoundResult, RoundState
+from mahjong.engine.time_control import TIME_CONTROL_PRESETS, TimeControl
+from mahjong.rules.profile import DEFAULT_RULES, RuleSet
 
 
 class GameConfig:
@@ -14,35 +16,41 @@ class GameConfig:
 
     def __init__(
         self,
-        num_players: int = 4,
-        is_sanma: bool = False,
-        is_tonpuu: bool = False,  # East-only (東風戦) vs half game (半荘)
-        starting_score: int = 25000,
-        target_score: int = 30000,
-        time_control: TimeControl = None,
+        num_players: int | None = None,
+        is_sanma: bool | None = None,
+        is_tonpuu: bool = False,
+        starting_score: int | None = None,
+        target_score: int | None = None,
+        time_control: TimeControl | None = None,
+        rules: RuleSet = DEFAULT_RULES,
     ):
-        self.num_players = num_players
-        self.is_sanma = is_sanma
+        self.is_sanma = num_players == 3 if is_sanma is None else is_sanma
+        self.num_players = 3 if self.is_sanma else 4
+        if num_players is not None and num_players != self.num_players:
+            raise ValueError("Inconsistent player count and table mode")
         self.is_tonpuu = is_tonpuu
-        self.starting_score = starting_score
-        self.target_score = target_score
+        self.starting_score = (
+            (35000 if self.is_sanma else 25000) if starting_score is None else starting_score
+        )
+        self.target_score = (
+            (40000 if self.is_sanma else 30000) if target_score is None else target_score
+        )
         self.time_control = time_control or TIME_CONTROL_PRESETS[0]
-
-        if is_sanma:
-            self.num_players = 3
+        self.rules = rules
 
 
 class GameState:
     """Manages a complete game (hanchan or tonpuusen)."""
 
-    def __init__(self, config: GameConfig, player_names: List[str],
-                 event_bus: EventBus):
+    def __init__(self, config: GameConfig, player_names: List[str], event_bus: EventBus):
         self.config = config
         self.event_bus = event_bus
 
+        if len(player_names) != config.num_players:
+            raise ValueError("One player per seat is required")
         # Create players
         self.players = []
-        for i, name in enumerate(player_names[:config.num_players]):
+        for i, name in enumerate(player_names[: config.num_players]):
             self.players.append(PlayerState(i, name, config.starting_score))
 
         # Game progression
@@ -66,11 +74,7 @@ class GameState:
         # Assign seat winds
         for i in range(self.config.num_players):
             wind_idx = (i - self.dealer_seat) % self.config.num_players
-            self.players[i].seat_wind = Wind(wind_idx)
-            self.players[i].is_dealer = (wind_idx == 0)
-            self.players[i].reset_for_round(
-                Wind(wind_idx), wind_idx == 0
-            )
+            self.players[i].reset_for_round(Wind(wind_idx), wind_idx == 0)
 
         wall = Wall(is_sanma=self.config.is_sanma)
 
@@ -82,6 +86,7 @@ class GameState:
             riichi_sticks=self.riichi_sticks,
             event_bus=self.event_bus,
             is_sanma=self.config.is_sanma,
+            rules=self.config.rules,
         )
         round_state.current_player = self.dealer_seat
 
@@ -89,6 +94,10 @@ class GameState:
 
     def advance_round(self, result: RoundResult):
         """Advance game state based on round result."""
+        if self.is_finished or (self.round_results and self.round_results[-1] is result):
+            raise ValueError("Cannot settle a completed hand twice")
+        if len(result.score_changes) != self.config.num_players:
+            raise ValueError("Settlement must include every seat")
         self.round_results.append(result)
 
         # Apply score changes
@@ -102,55 +111,18 @@ class GameState:
             # Draw: sticks (including ones declared this round) stay on the table
             self.riichi_sticks = result.riichi_sticks_on_table
 
-        # Check for player bust (飛び)
-        for p in self.players:
-            if p.score < 0:
-                self.is_finished = True
-                self._finalize()
-                return
-
-        if result.dealer_continues:
-            self.honba += 1
-        else:
-            self.honba = 0 if not result.is_draw else self.honba + 1
-            self._advance_dealer()
-
-        # Check game end
-        if self._check_game_end():
+        scores = [p.score for p in self.players]
+        if should_end(self.config, self.round_wind, self.round_number, scores, result):
             self.is_finished = True
             self._finalize()
+            return
 
-    def _advance_dealer(self):
-        """Move to next round/dealer."""
-        self.round_number += 1
-        max_rounds = self.config.num_players
-
-        if self.round_number >= max_rounds:
-            self.round_number = 0
-            if self.round_wind == Wind.EAST:
-                if self.config.is_tonpuu:
-                    # Check if top player has target_score
-                    top_score = max(p.score for p in self.players)
-                    if top_score >= self.config.target_score:
-                        self.is_finished = True
-                    else:
-                        self.round_wind = Wind.SOUTH
-                else:
-                    self.round_wind = Wind.SOUTH
-            elif self.round_wind == Wind.SOUTH:
-                # End of south round
-                self.is_finished = True
-
-    def _check_game_end(self) -> bool:
-        """Check if game should end."""
-        if self.is_finished:
-            return True
-
-        # South 4 completed (or South 3 in sanma)
-        if self.round_wind == Wind.SOUTH and self.round_number >= self.config.num_players:
-            return True
-
-        return False
+        self.honba = self.honba + 1 if result.dealer_continues or result.is_draw else 0
+        if not result.dealer_continues:
+            self.round_number += 1
+            if self.round_number == self.config.num_players:
+                self.round_number = 0
+                self.round_wind = Wind(self.round_wind + 1)
 
     def _finalize(self):
         """Calculate final scores and rankings."""
@@ -162,7 +134,12 @@ class GameState:
 
         self.final_scores = [p.score for p in self.players]
 
-        self.event_bus.emit(GameEvent(EventType.GAME_END, {
-            "scores": self.final_scores,
-            "players": [(p.name, p.score) for p in self.players],
-        }))
+        self.event_bus.emit(
+            GameEvent(
+                EventType.GAME_END,
+                {
+                    "scores": self.final_scores,
+                    "players": [(p.name, p.score) for p in self.players],
+                },
+            )
+        )

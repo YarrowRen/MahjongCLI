@@ -1,14 +1,12 @@
 """User input handling for the terminal UI."""
 
-from typing import List, Optional
+from typing import Optional
 
 from rich.console import Console
 
-from mahjong.core.tile import Tile
 from mahjong.engine.action import Action, ActionType, AvailableActions
-from mahjong.core.meld import Meld
-from mahjong.ui.tile_display import tile_to_display_str
 from mahjong.ui.i18n import t
+from mahjong.ui.tile_display import tile_to_display_str
 from mahjong.ui.timeout_input import timed_input
 
 
@@ -88,8 +86,7 @@ def get_player_input(console: Console, game_view, available: AvailableActions,
                 result = timed_input(f"  > {t('prompt.number')} ", deadline, base_end=base_end)
                 if result is None:
                     console.print(f"  [yellow]{t('tc.timeout')}[/yellow]")
-                    return Action(ActionType.RIICHI, player_idx,
-                                  riichi_discard=available.riichi_candidates[0])
+                    return _default_action(available, player_idx)
                 try:
                     idx = int(result.strip()) - 1
                     if 0 <= idx < len(available.riichi_candidates):
@@ -99,46 +96,48 @@ def get_player_input(console: Console, game_view, available: AvailableActions,
                     pass
                 console.print(f"  [red]{t('prompt.invalid_input')}[/red]")
 
-        if choice == 'p' and available.can_pon:
-            return Action(ActionType.PON, player_idx, meld=available.can_pon[0])
-
-        if choice == 'c' and available.can_chi:
-            if len(available.can_chi) == 1:
-                return Action(ActionType.CHI, player_idx, meld=available.can_chi[0])
-            console.print(f"  {t('prompt.choose_chi')}")
-            for i, meld in enumerate(available.can_chi):
-                tiles_str = " ".join(tile_to_display_str(tile) for tile in meld.tiles)
-                console.print(f"    {i+1}. {tiles_str}")
-            while True:
-                result = timed_input(f"  > {t('prompt.number')} ", deadline, base_end=base_end)
-                if result is None:
-                    console.print(f"  [yellow]{t('tc.timeout')}[/yellow]")
-                    return Action(ActionType.CHI, player_idx,
-                                  meld=available.can_chi[0])
-                try:
-                    idx = int(result.strip()) - 1
-                    if 0 <= idx < len(available.can_chi):
-                        return Action(ActionType.CHI, player_idx,
-                                      meld=available.can_chi[idx])
-                except ValueError:
-                    pass
-                console.print(f"  [red]{t('prompt.invalid_input')}[/red]")
-
-        if choice == 'k':
-            if available.can_ankan:
-                return Action(ActionType.ANKAN, player_idx,
-                              tile=available.can_ankan[0][0])
-            if available.can_shouminkan:
-                return Action(ActionType.SHOUMINKAN, player_idx,
-                              tile=available.can_shouminkan[0])
-            if available.can_daiminkan:
-                return Action(ActionType.DAIMINKAN, player_idx,
-                              meld=available.can_daiminkan[0])
+        if choice in ("p", "c", "k"):
+            candidates = []
+            if choice == "p":
+                title = "prompt.choose_pon"
+                candidates = [Action(ActionType.PON, player_idx, meld=m)
+                              for m in available.can_pon]
+            elif choice == "c":
+                title = "prompt.choose_chi"
+                candidates = [Action(ActionType.CHI, player_idx, meld=m)
+                              for m in available.can_chi]
+            else:
+                title = "prompt.choose_kan"
+                candidates = [Action(ActionType.ANKAN, player_idx, tile=group[0])
+                              for group in available.can_ankan]
+                candidates.extend(Action(ActionType.SHOUMINKAN, player_idx, tile=tile)
+                                  for tile in available.can_shouminkan)
+                candidates.extend(Action(ActionType.DAIMINKAN, player_idx, meld=m)
+                                  for m in available.can_daiminkan)
+            if len(candidates) == 1:
+                return candidates[0]
+            if candidates:
+                console.print(t(title))
+                for i, candidate in enumerate(candidates, 1):
+                    group = candidate.meld.tiles if candidate.meld else [candidate.tile]
+                    names = " ".join(tile_to_display_str(ti) for ti in group)
+                    console.print(f"    {i}. {names}")
+                while True:
+                    raw = timed_input(f"  > {t('prompt.number')} ", deadline, base_end=base_end)
+                    if raw is None:
+                        return _default_action(available, player_idx)
+                    try:
+                        idx = int(raw) - 1
+                        if 0 <= idx < len(candidates):
+                            return candidates[idx]
+                    except ValueError:
+                        pass
+                    console.print(t("prompt.invalid_input"))
 
         if choice == 'n' and available.can_kita:
             return Action(ActionType.KITA, player_idx)
 
-        if choice == '9' and available.can_kyuushu:
+        if choice == 'q' and available.can_kyuushu:
             return Action(ActionType.KYUUSHU, player_idx)
 
         if choice == 's':
@@ -156,7 +155,7 @@ def get_player_input(console: Console, game_view, available: AvailableActions,
                     if tile.id in allowed_set:
                         return Action(ActionType.DISCARD, player_idx, tile=tile)
                     else:
-                        console.print(f"  [red]{t('msg.riichi_only_tsumogiri')}[/red]")
+                        console.print(f"  [red]{t('msg.invalid_discard')}[/red]")
                         continue
             except ValueError:
                 pass
@@ -193,7 +192,7 @@ def _get_discard_input(console: Console, game_view, available: AvailableActions,
                 if tile.id in allowed_set:
                     return Action(ActionType.DISCARD, available.player, tile=tile)
                 else:
-                    console.print(f"  [red]{t('msg.riichi_only_tsumogiri')}[/red]")
+                    console.print(f"  [red]{t('msg.invalid_discard')}[/red]")
                     continue
         except ValueError:
             pass

@@ -4,18 +4,18 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
-from rich.columns import Columns
 
-from mahjong.player.base import GameView, OpponentView
-from mahjong.core.tile import Tile
-from mahjong.core.player_state import PlayerState, Wind
-from mahjong.ui.tile_display import (
-    tile_to_rich_text, tiles_to_rich_text, format_discard_pool,
-    tile_to_display_str, _tile_display_width
-)
-from mahjong.ui.i18n import t, translate_yaku, get_draw_message
-from mahjong.ui.labels import wind_display, rank_display
+from mahjong.player.base import GameView
 from mahjong.rules.scoring import ScoreResult
+from mahjong.ui.i18n import get_draw_message, t, translate_yaku
+from mahjong.ui.labels import rank_display, wind_display
+from mahjong.ui.tile_display import (
+    _tile_display_width,
+    format_discard_pool,
+    tile_to_display_str,
+    tile_to_rich_text,
+    tiles_to_rich_text,
+)
 
 
 def _render_melds_line(console: Console, melds):
@@ -43,6 +43,12 @@ def render_board(console: Console, game_view: GameView):
     header.append(f"  {t('label.riichi_sticks', n=game_view.riichi_sticks)}")
 
     console.print(Panel(header, title=f"[bold]{t('label.game_title')}[/bold]", border_style="cyan"))
+
+    if game_view.response_kind in ("chankan", "kita") and game_view.last_discard:
+        label = t("label." + game_view.response_kind)
+        offered = Text(f"  {label}  {t('label.offered')} ")
+        offered.append_text(tile_to_rich_text(game_view.last_discard, highlight=True))
+        console.print(offered)
 
     # Build all-player list sorted by seat wind (東→南→西→北 = turn order)
     _render_all_players(console, game_view)
@@ -89,7 +95,8 @@ def _render_all_players(console: Console, game_view: GameView):
             'discard_pool': opp.discard_pool,
             'discard_called': opp.discard_called,
             'riichi_discard_index': opp.riichi_discard_index,
-            'highlight_last': opp.seat == game_view.last_discard_player,
+            'highlight_last': (game_view.response_kind == 'discard' and
+                               opp.seat == game_view.last_discard_player),
         })
 
     entries.sort(key=lambda e: e['wind'].value)
@@ -227,7 +234,7 @@ def render_action_prompt(console: Console, available):
         actions.append(t('action.pon'))
     if available.can_chi:
         actions.append(t('action.chi'))
-    if available.can_ankan or available.can_shouminkan:
+    if available.can_ankan or available.can_shouminkan or available.can_daiminkan:
         actions.append(t('action.kan'))
     if available.can_kita:
         actions.append(t('action.kita'))
@@ -267,7 +274,8 @@ def render_yaku_summary(console: Console, score_result: ScoreResult):
 
     pts = t('label.points_suffix')
     if score_result.is_yakuman:
-        console.print(f"  [bold red]{t('msg.yakuman', points=score_result.total_points)}[/bold red]")
+        console.print(f"  [bold red]{rank_display(score_result)} "
+                      f"{score_result.total_points}{pts}[/bold red]")
     else:
         console.print(f"  {rank_display(score_result)} "
                       f"{score_result.total_points}{pts}")
@@ -391,7 +399,7 @@ def render_score_changes(console: Console, player_names: list,
         elif change < 0:
             change_str = f"[red]{change}[/red]"
         else:
-            change_str = f"[dim]±0[/dim]"
+            change_str = "[dim]±0[/dim]"
         table.add_row(name, change_str, f"{score}{pts}")
 
     console.print(table)

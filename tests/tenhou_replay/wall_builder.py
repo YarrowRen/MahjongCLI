@@ -10,10 +10,10 @@ the wall from the information available in the XML:
 
 from typing import List, Tuple
 
-from mahjong.core.tile import Tile, ALL_TILES_136
+from mahjong.core.tile import ALL_TILES_136, Tile
 
-from .parser import RoundData, EventType
 from .decoder import TenhouMeldType
+from .parser import EventType, RoundData
 
 
 def build_wall(rd: RoundData) -> Tuple[List[Tile], List[Tile], int]:
@@ -38,7 +38,7 @@ def build_wall(rd: RoundData) -> Tuple[List[Tile], List[Tile], int]:
         if event.event_type == EventType.MELD and event.decoded_meld is not None:
             mt = event.decoded_meld.meld_type
             if mt in (TenhouMeldType.ANKAN, TenhouMeldType.DAIMINKAN,
-                      TenhouMeldType.KAKAN):
+                      TenhouMeldType.KAKAN, TenhouMeldType.KITA):
                 expect_rinshan = True
         elif event.event_type == EventType.AGARI:
             # Chankan can occur before the rinshan draw; clear expectation.
@@ -65,10 +65,13 @@ def build_wall(rd: RoundData) -> Tuple[List[Tile], List[Tile], int]:
 
     # If no AGARI, use the initial dora indicator
     if not dora_ids:
-        dora_ids = [rd.dora_indicator]
+        dora_ids = [rd.dora_indicator, *rd.extra_dora]
 
     # Track how many dora indicators are actually revealed in Tenhou data
-    dora_revealed = max(1, len(dora_ids))
+    if dora_ids[0] != rd.dora_indicator:
+        raise ValueError("Dora indicator disagrees with INIT")
+    # Reconstruct hidden positions but start with only the first indicator visible.
+    dora_revealed = 1
 
     # Build dead wall:
     # Positions 0,2,4,6,8 = dora indicators
@@ -121,7 +124,11 @@ def build_wall(rd: RoundData) -> Tuple[List[Tile], List[Tile], int]:
 
     # Undrawn live wall tiles go after the drawn ones (order doesn't matter)
     undrawn_ids = list(unknown_iter)  # consume the rest
-    live_all_ids = live_draw_ids + undrawn_ids
+    # Extra sanma replacements move from the live tail into the dead wall.
+    live_all_ids = live_draw_ids + undrawn_ids + list(reversed(rinshan_ids[4:]))
+    accounted = live_all_ids + dead_wall + [t for hand in rd.hands for t in hand]
+    if len(accounted) != len(all_tile_ids) or set(accounted) != all_tile_ids:
+        raise ValueError("Duplicate or missing physical tile in replay")
 
     live_wall_tiles = [ALL_TILES_136[tid] for tid in live_all_ids]
     dead_wall_tiles = [ALL_TILES_136[tid] for tid in dead_wall]

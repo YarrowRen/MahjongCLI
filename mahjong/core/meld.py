@@ -1,8 +1,8 @@
 """Meld (副露) data structures for Chi/Pon/Kan."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional
+from typing import Optional
 
 from .tile import Tile
 

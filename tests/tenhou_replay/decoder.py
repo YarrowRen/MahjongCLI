@@ -38,23 +38,9 @@ def decode_meld(m: int, is_sanma: bool = False) -> DecodedMeld:
         return _decode_pon(m, from_who)
     elif m & 0x10:
         return _decode_kakan(m, from_who)
-    else:
-        if from_who != 0:
-            return _decode_daiminkan(m, from_who)
-        else:
-            result = _decode_ankan(m)
-            # In sanma, ankan of north (tile_34==30) is kita (北抜き)
-            if is_sanma and result.tiles_136[0] // 4 == 30:
-                t = m >> 8
-                r = t % 4
-                kita_tile = 30 * 4 + r  # specific north tile ID
-                return DecodedMeld(
-                    meld_type=TenhouMeldType.KITA,
-                    tiles_136=[kita_tile],
-                    called_tile_136=-1,
-                    from_who_relative=0,
-                )
-            return result
+    if is_sanma and m & 0x20:
+        return DecodedMeld(TenhouMeldType.KITA, [m >> 8], -1, 0)
+    return _decode_daiminkan(m, from_who) if from_who else _decode_ankan(m)
 
 
 def _decode_chi(m: int, from_who: int) -> DecodedMeld:
@@ -113,7 +99,6 @@ def _decode_kakan(m: int, from_who: int) -> DecodedMeld:
 
     all_four = [tile_34 * 4 + i for i in range(4)]
     # For kakan, 'unused' position is the added tile
-    added_tile = all_four[unused]
     pon_tiles = [t for i, t in enumerate(all_four) if i != unused]
     called_tile = pon_tiles[r]
 
@@ -122,7 +107,6 @@ def _decode_kakan(m: int, from_who: int) -> DecodedMeld:
         tiles_136=all_four,
         called_tile_136=called_tile,
         from_who_relative=from_who,
-        # added_tile can be derived as all_four[unused]
     )
 
 

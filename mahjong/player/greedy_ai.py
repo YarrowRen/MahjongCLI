@@ -2,10 +2,10 @@
 
 from typing import List, Optional
 
-from mahjong.core.tile import Tile, YAOCHU_INDICES, tiles_to_34_array
 from mahjong.core.meld import Meld
+from mahjong.core.tile import Tile, tiles_to_34_array
 from mahjong.engine.action import Action, ActionType, AvailableActions
-from mahjong.player.base import Player, GameView
+from mahjong.player.base import GameView, Player
 from mahjong.rules.shanten import shanten
 
 
@@ -59,6 +59,14 @@ class GreedyAI(Player):
                 return Action(ActionType.SHOUMINKAN, available.player,
                               tile=available.can_shouminkan[0])
 
+        if available.can_daiminkan and not self._should_defend(game_view):
+            meld = available.can_daiminkan[0]
+            # Preserve menzen unless opening guarantees a value set.
+            idx = meld.tile_index34
+            if (not game_view.my_hand.is_menzen or idx >= 31 or
+                    idx in (game_view.my_wind.index34, game_view.round_wind.index34)):
+                return Action(ActionType.DAIMINKAN, available.player, meld=meld)
+
         # Consider pon
         if available.can_pon:
             if self._should_call_pon(game_view, available.can_pon[0]):
@@ -108,7 +116,7 @@ class GreedyAI(Player):
             waits = get_waiting_tiles(test_34)
             # Count remaining copies of waiting tiles
             wait_count = sum(4 - test_34[w] for w in waits)  # Rough estimate
-            if wait_count > best_waits:
+            if wait_count > best_waits or (wait_count == best_waits and best_tile.is_red and not tile.is_red):
                 best_waits = wait_count
                 best_tile = tile
 
@@ -123,7 +131,7 @@ class GreedyAI(Player):
         current_34 = hand.to_34_array()
 
         seen = set()
-        for tile in available:
+        for tile in sorted(available, key=lambda t: t.is_red):
             if tile.index34 in seen:
                 continue
             seen.add(tile.index34)
@@ -168,34 +176,21 @@ class GreedyAI(Player):
         if not riichi_players:
             return None
 
-        # Collect all discards from riichi players (genbutsu / 現物 = safe tiles)
-        safe_indices = set()
-        for opp in riichi_players:
-            for t in opp.discard_pool:
-                safe_indices.add(t.index34)
+        # A called discard also appears in a meld. Count its physical ID once.
+        visible = set(game_view.my_hand.closed_tiles + game_view.dora_indicators)
+        for view in [game_view.my_hand, *game_view.opponents]:
+            visible.update(view.discard_pool)
+            for meld in view.melds:
+                visible.update(meld.tiles)
+        counts = tiles_to_34_array(visible)
+        counts[30] += game_view.my_kita_count + sum(p.kita_count for p in game_view.opponents)
+        safe = [{t.index34 for t in p.discard_pool} for p in riichi_players]
 
-        # Priority 1: Play genbutsu (tiles already in riichi player's discard)
-        for tile in available:
-            if tile.index34 in safe_indices:
-                return tile
+        def risk(tile):
+            exposed = sum(tile.index34 not in discards for discards in safe)
+            return (exposed, self._danger_score(tile, counts), tile.is_red)
 
-        # Priority 2: Play tiles that have 3+ visible copies (suji/kabe defense)
-        # This is a simplified version
-        all_visible_34 = [0] * 34
-        for opp in game_view.opponents:
-            for t in opp.discard_pool:
-                all_visible_34[t.index34] += 1
-            for m in opp.melds:
-                for t in m.tiles:
-                    all_visible_34[t.index34] += 1
-
-        for t in game_view.my_hand.discard_pool:
-            all_visible_34[t.index34] += 1
-
-        # Prefer honor tiles and terminals when no safe tile available
-        available_sorted = sorted(available,
-                                  key=lambda t: self._danger_score(t, all_visible_34))
-        return available_sorted[0]
+        return min(available, key=risk)
 
     def _danger_score(self, tile: Tile, visible_34: List[int]) -> int:
         """Lower = safer. Score danger level of a tile."""

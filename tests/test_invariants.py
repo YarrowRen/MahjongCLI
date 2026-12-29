@@ -30,12 +30,13 @@ def _play_full_game(seed: int, config: GameConfig) -> GameState:
 
     rounds_played = 0
     while not game.is_finished:
+        before = [p.score for p in game.players]
         round_state = game.setup_round()
 
         def get_action(player_idx, available):
             gv = build_game_view(
                 player_idx, game.players,
-                game.round_wind, game.honba, game.riichi_sticks,
+                game.round_wind, game.honba, round_state.riichi_sticks,
                 round_state.wall.remaining,
                 round_state.wall.dora_indicators,
             )
@@ -43,7 +44,20 @@ def _play_full_game(seed: int, config: GameConfig) -> GameState:
 
         result = run_round(round_state, get_action)
         assert result is not None, "round ended without a result"
+        expected = [s + v for s, v in zip(before, result.net_changes, strict=True)]
+        # Count each physical tile once, excluding claimed discards.
+        physical = round_state.wall.live_wall + round_state.wall.dead_wall
+        for p in game.players:
+            physical.extend(p.hand.closed_tiles + p.kita_tiles)
+            physical.extend(t for m in p.hand.melds for t in m.tiles)
+            physical.extend(t for t, called in zip(p.hand.discard_pool, p.hand.discard_called,
+                                                    strict=True) if not called)
+        assert sorted(physical) == sorted(round_state.wall.all_tiles)
         game.advance_round(result)
+        if game.is_finished:
+            top = max(range(len(expected)), key=expected.__getitem__)
+            expected[top] += result.riichi_sticks_on_table * 1000
+        assert [p.score for p in game.players] == expected
 
         current = sum(p.score for p in game.players) + game.riichi_sticks * 1000
         assert current == total_points, (

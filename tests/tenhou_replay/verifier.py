@@ -1,34 +1,13 @@
-"""State comparison and score verification for replay testing."""
-
-from typing import List, Optional
-
-from mahjong.core.tile import Tile
-from mahjong.engine.round import RoundState
+from typing import List
 
 
 class ReplayVerificationError(Exception):
     """Raised when replay state doesn't match expected."""
+
     pass
 
 
-def verify_draw(rs: RoundState, player: int, expected_tile_id: int,
-                is_rinshan: bool, step_desc: str):
-    """Verify that the drawn tile matches expected."""
-    hand = rs.players[player].hand
-    if hand.draw_tile is None:
-        raise ReplayVerificationError(
-            f"[{step_desc}] Player {player} draw_tile is None, "
-            f"expected tile {expected_tile_id}"
-        )
-    if hand.draw_tile.id != expected_tile_id:
-        raise ReplayVerificationError(
-            f"[{step_desc}] Player {player} drew tile {hand.draw_tile.id} "
-            f"({hand.draw_tile.name}), expected {expected_tile_id}"
-        )
-
-
-def verify_agari_score(ten: List[int], engine_fu: int, engine_points: int,
-                       step_desc: str):
+def verify_agari_score(ten: List[int], engine_fu: int, engine_points: int, step_desc: str):
     """Verify fu and total points from AGARI ten attribute.
 
     ten = [fu, points, tsumo_damage_flag]
@@ -42,24 +21,77 @@ def verify_agari_score(ten: List[int], engine_fu: int, engine_points: int,
         )
     if engine_points != expected_points:
         raise ReplayVerificationError(
-            f"[{step_desc}] Points mismatch: engine={engine_points}, "
-            f"expected={expected_points}"
+            f"[{step_desc}] Points mismatch: engine={engine_points}, expected={expected_points}"
         )
 
 
-def verify_score_changes(sc: List[int], engine_score_changes: List[int],
-                         initial_scores: List[int], step_desc: str):
-    """Verify score changes from AGARI/RYUUKYOKU sc attribute.
+# mjlog IDs. Special wait variants have the same value in this ruleset.
+YAKU = [
+    "門前清自摸和",
+    "立直",
+    "一発",
+    "搶槓",
+    "嶺上開花",
+    "海底摸月",
+    "河底撈魚",
+    "平和",
+    "断幺九",
+    "一杯口",
+    "自風 東",
+    "自風 南",
+    "自風 西",
+    "自風 北",
+    "場風 東",
+    "場風 南",
+    "場風 西",
+    "場風 北",
+    "役牌 白",
+    "役牌 發",
+    "役牌 中",
+    "両立直",
+    "七対子",
+    "混全帯幺九",
+    "一気通貫",
+    "三色同順",
+    "三色同刻",
+    "三槓子",
+    "対対和",
+    "三暗刻",
+    "小三元",
+    "混老頭",
+    "二杯口",
+    "純全帯幺九",
+    "混一色",
+    "清一色",
+    "人和",
+    "天和",
+    "地和",
+    "大三元",
+    "四暗刻",
+    "四暗刻",
+    "字一色",
+    "緑一色",
+    "清老頭",
+    "九蓮宝燈",
+    "九蓮宝燈",
+    "国士無双",
+    "国士無双",
+    "大四喜",
+    "小四喜",
+    "四槓子",
+    "ドラ",
+    "裏ドラ",
+    "赤ドラ",
+]
 
-    sc = [p0_score_before/100, p0_change/100, p1_score/100, p1_change/100, ...]
-    """
-    expected_changes = [sc[i * 2 + 1] * 100 for i in range(4)]
 
-    for i in range(4):
-        if engine_score_changes[i] != expected_changes[i]:
-            raise ReplayVerificationError(
-                f"[{step_desc}] Score change mismatch for player {i}: "
-                f"engine={engine_score_changes[i]}, expected={expected_changes[i]}\n"
-                f"  engine_changes={engine_score_changes}\n"
-                f"  expected_changes={expected_changes}"
-            )
+def verify_yaku(event, score, label):
+    values = event.agari_yaku
+    if event.is_yakuman:
+        expected = [(YAKU[i], 13) for i in values]
+    else:
+        expected = [(YAKU[i], han) for i, han in zip(values[::2], values[1::2], strict=True)]
+        # Tenhou explicitly records a riichi winner with zero ura as (53, 0).
+        expected = [entry for entry in expected if entry != (YAKU[53], 0)]
+    if sorted(expected) != sorted(score.yaku):
+        raise ReplayVerificationError(f"{label}: yaku engine={score.yaku}, XML={expected}")

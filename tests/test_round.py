@@ -58,12 +58,8 @@ class TestRoundBasic:
 
         result = run_round(rs, make_simple_ai_action)
         assert result is not None
-        # Score changes should balance (excluding riichi sticks)
-        total_change = sum(result.score_changes[:4])
-        # Total change should be riichi_sticks * 1000 if someone won
-        # or 0 if draw (tenpai payments balance)
-        # Just check it's reasonable
-        assert abs(total_change) <= 4000  # At most 4 riichi sticks worth
+        # The simple AI never declares riichi.
+        assert sum(result.score_changes) == 0
 
     def test_sanma_round(self):
         """Sanma round should complete."""

@@ -2,8 +2,8 @@
 
 from typing import List, Optional
 
-from .tile import Tile, tiles_to_34_array
 from .meld import Meld
+from .tile import Tile, tiles_to_34_array
 
 
 class Hand:

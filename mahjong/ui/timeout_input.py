@@ -58,12 +58,7 @@ def timed_input(prompt: str, deadline: Optional[float],
     sys.stdout.write(prompt)
     sys.stdout.flush()
 
-    try:
-        import select as _sel
-    except ImportError:
-        # Fallback for environments without select (e.g. Windows stdin pipes)
-        line = sys.stdin.readline()
-        return line.rstrip('\n').strip() if line else None
+    import select as _sel
 
     while True:
         remaining = deadline - time.monotonic()
@@ -75,12 +70,17 @@ def timed_input(prompt: str, deadline: Optional[float],
 
         try:
             ready, _, _ = _sel.select([sys.stdin], [], [], min(1.0, remaining))
-        except OSError:
-            line = sys.stdin.readline()
-            return line.rstrip('\n').strip() if line else None
+        except (OSError, ValueError) as exc:
+            # Windows select() accepts sockets only. Poll its console directly.
+            if sys.platform == "win32" and sys.stdin.isatty():
+                return _windows_input(deadline, base_end)
+            raise EOFError("Timed input requires a selectable terminal") from exc
 
         if ready:
-            return sys.stdin.readline().rstrip('\n').strip()
+            line = sys.stdin.readline()
+            if not line:
+                raise EOFError
+            return line.strip()
 
         # 1s poll expired — update timer line if in TTY
         if _is_tty and deadline - time.monotonic() > 0:
@@ -94,3 +94,34 @@ def _flush_stdin() -> None:
         termios.tcflush(sys.stdin, termios.TCIFLUSH)
     except Exception:
         pass  # Non-TTY (pytest) or Windows — silently ignore
+
+
+def _windows_input(deadline, base_end):
+    """Nonblocking console input for Windows."""
+    import msvcrt
+    chars = []
+    refresh = time.monotonic() + 1
+    while time.monotonic() < deadline:
+        if msvcrt.kbhit():
+            ch = msvcrt.getwch()
+            if ch in ("\r", "\n"):
+                print()
+                return "".join(chars).strip()
+            if ch == "\x03":
+                raise KeyboardInterrupt
+            if ch in ("\x00", "\xe0"):
+                msvcrt.getwch()
+            elif ch == "\b":
+                if chars:
+                    chars.pop()
+                    print("\b \b", end="", flush=True)
+            elif ch.isprintable():
+                chars.append(ch)
+                print(ch, end="", flush=True)
+        if time.monotonic() >= refresh:
+            if sys.stdout.isatty():
+                _update_timer(deadline, base_end)
+            refresh += 1
+        time.sleep(0.02)
+    print()
+    return None

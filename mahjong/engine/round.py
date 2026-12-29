@@ -1,41 +1,22 @@
-"""Single round (局) flow control - the core game loop."""
+"""State mutations for one hand. Decision routing lives in engine.turns."""
 
-from typing import List, Optional, Tuple, Set
+from typing import List, Optional, Set
 
-from mahjong.core.tile import Tile, YAOCHU_INDICES
 from mahjong.core.meld import Meld, MeldType
-from mahjong.core.hand import Hand
-from mahjong.core.wall import Wall
 from mahjong.core.player_state import PlayerState, Wind
-from mahjong.engine.action import Action, ActionType, AvailableActions
+from mahjong.core.tile import Tile
+from mahjong.core.wall import Wall
+from mahjong.engine.action import Action
 from mahjong.engine.event import EventBus, EventType, GameEvent
-from mahjong.rules.agari import is_agari, get_waiting_tiles
-from mahjong.rules.scoring import calculate_score, ScoreResult
-from mahjong.rules.furiten import (
-    is_discard_furiten, is_temporary_furiten, is_riichi_furiten,
-    get_hand_waiting_tiles,
-)
+from mahjong.engine.moves import MoveGeneration
+from mahjong.engine.settlement import RoundResult, settle_draw, settle_win
+from mahjong.engine.turns import run_round as run_round
+from mahjong.rules.agari import is_agari
+from mahjong.rules.profile import DEFAULT_RULES, RuleSet
+from mahjong.rules.scoring import calculate_score
 
 
-class RoundResult:
-    """Result of a completed round."""
-
-    def __init__(self, num_players: int = 4):
-        self.winners: List[int] = []  # Seat indices of winners
-        self.loser: Optional[int] = None  # Seat index of deal-in player
-        self.score_results: List[Tuple[int, ScoreResult]] = []  # (seat, result) pairs
-        self.score_changes: List[int] = [0] * num_players
-        self.is_draw: bool = False
-        self.draw_type: str = ""  # "exhaustive", "4kan", "4wind", "4riichi", "kyuushu"
-        self.tenpai_players: List[int] = []  # For exhaustive draw
-        self.dealer_continues: bool = False
-        self.riichi_sticks_winner: Optional[int] = None
-        # Sticks left on the table after a draw (carried to the next round)
-        self.riichi_sticks_on_table: int = 0
-        self.win_tile: Optional[Tile] = None
-
-
-class RoundState:
+class RoundState(MoveGeneration):
     """State for a single round of play."""
 
     def __init__(
@@ -47,6 +28,7 @@ class RoundState:
         riichi_sticks: int,
         event_bus: EventBus,
         is_sanma: bool = False,
+        rules: RuleSet = DEFAULT_RULES,
     ):
         self.players = players
         self.wall = wall
@@ -61,8 +43,12 @@ class RoundState:
         self.turn_count = 0
         self.first_draw = [True] * self.num_players
         self.kan_count_total = 0
-        self.kan_this_turn = False
-        self.pending_kakan_dora = 0
+        self.rules = rules
+        self.pending_riichi = None
+        self.response_kind = "discard"
+        if len(players) != self.num_players or any(i != p.seat for i, p in enumerate(players)):
+            raise ValueError("Expected one player per seat, ordered by seat")
+        self.pending_kan_dora = 0
         self.last_discard: Optional[Tile] = None
         self.last_discard_player: int = -1
         self.is_rinshan = False
@@ -75,6 +61,7 @@ class RoundState:
         # Abortive draw tracking
         self.first_discard_winds: List[int] = []  # 34 indices of first discards
         self.riichi_declared_count = 0
+        self.deposits = [0] * self.num_players
 
         # Result
         self.result: Optional[RoundResult] = None
@@ -92,199 +79,29 @@ class RoundState:
             self.players[i].hand.sort_closed()
             self.players[i].hand.draw_tile = None
 
-        self.event_bus.emit(GameEvent(EventType.ROUND_START, {
-            "round_wind": self.round_wind,
-            "honba": self.honba,
-            "dora_indicators": self.wall.dora_indicators,
-        }))
-
-        self.event_bus.emit(GameEvent(EventType.DEAL, {
-            "players": self.players,
-            "wall": self.wall,
-        }))
-
-    def get_draw_actions(self, player_idx: int) -> AvailableActions:
-        """Get available actions after drawing a tile."""
-        hand = self.players[player_idx].hand
-        closed_34 = hand.to_34_array()
-        actions = AvailableActions(player=player_idx)
-
-        # Check tsumo (win) - only if player actually drew a tile and has yaku
-        if hand.draw_tile is not None and is_agari(closed_34):
-            if self._has_valid_score(player_idx, hand.draw_tile, is_tsumo=True):
-                actions.can_tsumo = True
-
-        # Check riichi
-        if (hand.is_menzen and not hand.is_riichi and
-                self.players[player_idx].score >= 1000 and
-                self.wall.remaining >= self.num_players):
-            riichi_tiles = self._get_riichi_candidates(player_idx)
-            if riichi_tiles:
-                actions.can_riichi = True
-                actions.riichi_candidates = riichi_tiles
-
-        # Check ankan
-        for i in range(34):
-            if closed_34[i] == 4:
-                # Can't change wait after riichi (simplified: allow if tenpai stays)
-                if hand.is_riichi:
-                    # Only allow if the remaining hand is still tenpai
-                    test_34 = list(closed_34)
-                    test_34[i] -= 4
-                    if sum(test_34) % 3 == 1 and get_waiting_tiles(test_34):
-                        tiles = [t for t in hand.closed_tiles if t.index34 == i]
-                        actions.can_ankan.append(tiles)
-                else:
-                    tiles = [t for t in hand.closed_tiles if t.index34 == i]
-                    actions.can_ankan.append(tiles)
-
-        # Check shouminkan (promote pon to kan)
-        if not hand.is_riichi:
-            for meld in hand.melds:
-                if meld.meld_type == MeldType.PON:
-                    idx = meld.tile_index34
-                    matching = [t for t in hand.closed_tiles if t.index34 == idx]
-                    if matching:
-                        actions.can_shouminkan.append(matching[0])
-
-        # Check kita (sanma north)
-        if self.is_sanma:
-            north_tiles = [t for t in hand.closed_tiles if t.index34 == 30]
-            if north_tiles:
-                actions.can_kita = True
-
-        # Check kyuushu kyuuhai (nine terminals redraw):
-        # only on the player's first draw with no calls made before it
-        if self.first_draw[player_idx] and self._no_calls_made():
-            yaochu_types = sum(1 for i in YAOCHU_INDICES if closed_34[i] > 0)
-            if yaochu_types >= 9:
-                actions.can_kyuushu = True
-
-        # Always can discard
-        if hand.is_riichi:
-            # Must tsumogiri (discard drawn tile)
-            if hand.draw_tile:
-                actions.can_discard = [hand.draw_tile]
-        else:
-            actions.can_discard = list(hand.closed_tiles)
-
-        return actions
-
-    def get_response_actions(self, player_idx: int, discard_tile: Tile,
-                             discard_player: int,
-                             is_chankan: bool = False) -> AvailableActions:
-        """Get available actions in response to another player's discard.
-
-        With is_chankan=True the tile is a shouminkan tile being robbed:
-        only ron is possible and the chankan yaku applies.
-        """
-        hand = self.players[player_idx].hand
-        closed_34 = hand.to_34_array()
-        actions = AvailableActions(player=player_idx)
-
-        tile_34 = discard_tile.index34
-
-        # Check ron
-        test_34 = list(closed_34)
-        test_34[tile_34] += 1
-        if is_agari(test_34):
-            # Check furiten
-            waiting = get_hand_waiting_tiles(hand)
-            discard_furiten = is_discard_furiten(hand)
-            temp_f = is_temporary_furiten(waiting, self.temp_furiten[player_idx])
-            riichi_f = is_riichi_furiten(waiting, self.riichi_furiten[player_idx])
-
-            if not discard_furiten and not temp_f and not riichi_f:
-                if self._has_valid_score(player_idx, discard_tile,
-                                         is_tsumo=False, is_chankan=is_chankan):
-                    actions.can_ron = True
-
-        if is_chankan:
-            # Robbing a kan: no calls other than ron
-            return actions
-
-        if hand.is_riichi:
-            # Can only ron after riichi, no other calls
-            return actions
-
-        # Check pon
-        if closed_34[tile_34] >= 2:
-            pon_tiles = [t for t in hand.closed_tiles if t.index34 == tile_34][:2]
-            meld = Meld(
-                meld_type=MeldType.PON,
-                tiles=tuple(pon_tiles) + (discard_tile,),
-                called_tile=discard_tile,
-                from_player=discard_player,
+        self.event_bus.emit(
+            GameEvent(
+                EventType.ROUND_START,
+                {
+                    "round_wind": self.round_wind,
+                    "honba": self.honba,
+                    "dora_indicators": self.wall.dora_indicators,
+                },
             )
-            actions.can_pon.append(meld)
+        )
 
-        # Check daiminkan
-        if closed_34[tile_34] >= 3:
-            kan_tiles = [t for t in hand.closed_tiles if t.index34 == tile_34][:3]
-            meld = Meld(
-                meld_type=MeldType.DAIMINKAN,
-                tiles=tuple(kan_tiles) + (discard_tile,),
-                called_tile=discard_tile,
-                from_player=discard_player,
+        self.event_bus.emit(
+            GameEvent(
+                EventType.DEAL,
+                {
+                    "players": self.players,
+                    "wall": self.wall,
+                    "round_wind": self.round_wind.kanji,
+                    "honba": self.honba,
+                    "riichi_sticks": self.riichi_sticks,
+                },
             )
-            actions.can_daiminkan.append(meld)
-
-        # Check chi - only from the player to the left (previous player)
-        if not self.is_sanma:
-            left_player = (player_idx - 1) % self.num_players
-            if discard_player == left_player:
-                self._check_chi(actions, hand, discard_tile, discard_player)
-
-        return actions
-
-    def _check_chi(self, actions: AvailableActions, hand: Hand,
-                   discard_tile: Tile, from_player: int):
-        """Check possible chi combinations."""
-        if discard_tile.is_honor:
-            return
-
-        idx = discard_tile.index34
-        suit_start = (idx // 9) * 9
-        num = idx - suit_start  # 0-8
-
-        closed_34 = hand.to_34_array()
-        closed = hand.closed_tiles
-
-        # Signature-based dedup: avoid identical-looking combos (same index34+is_red pair).
-        # Red and normal 5 have the same index34 but different is_red, so they produce
-        # distinct signatures and both are offered to the player.
-        seen_sigs: set = set()
-
-        def _candidates(i34):
-            return [t for t in closed if t.index34 == i34]
-
-        def _add(tile_tuple):
-            sig = tuple(sorted(
-                (t.index34, t.is_red) for t in tile_tuple if t is not discard_tile
-            ))
-            if sig not in seen_sigs:
-                seen_sigs.add(sig)
-                actions.can_chi.append(
-                    Meld(MeldType.CHI, tile_tuple, discard_tile, from_player)
-                )
-
-        # Pattern: [discard]-X-Y
-        if num <= 6 and closed_34[idx + 1] >= 1 and closed_34[idx + 2] >= 1:
-            for t1 in _candidates(idx + 1):
-                for t2 in _candidates(idx + 2):
-                    _add((discard_tile, t1, t2))
-
-        # Pattern: X-[discard]-Y
-        if 1 <= num <= 7 and closed_34[idx - 1] >= 1 and closed_34[idx + 1] >= 1:
-            for t1 in _candidates(idx - 1):
-                for t2 in _candidates(idx + 1):
-                    _add((t1, discard_tile, t2))
-
-        # Pattern: X-Y-[discard]
-        if num >= 2 and closed_34[idx - 2] >= 1 and closed_34[idx - 1] >= 1:
-            for t1 in _candidates(idx - 2):
-                for t2 in _candidates(idx - 1):
-                    _add((t1, t2, discard_tile))
+        )
 
     def _no_calls_made(self) -> bool:
         """Whether no chi/pon/kan (or kita in sanma) has happened this round."""
@@ -293,26 +110,10 @@ class RoundState:
             no_calls = no_calls and all(len(p.kita_tiles) == 0 for p in self.players)
         return no_calls
 
-    def _get_riichi_candidates(self, player_idx: int) -> List[Tile]:
-        """Get tiles that can be discarded for riichi (must result in tenpai)."""
-        hand = self.players[player_idx].hand
-        candidates = []
-        seen = set()
+    def _has_valid_score(self, player_idx, win_tile, is_tsumo, is_chankan=False):
+        return self._score(player_idx, win_tile, is_tsumo, is_chankan) is not None
 
-        for tile in hand.closed_tiles:
-            if tile.index34 in seen:
-                continue
-            seen.add(tile.index34)
-
-            test_34 = hand.to_34_array()
-            test_34[tile.index34] -= 1
-            if get_waiting_tiles(test_34):
-                candidates.append(tile)
-
-        return candidates
-
-    def _has_valid_score(self, player_idx: int, win_tile: Tile,
-                         is_tsumo: bool, is_chankan: bool = False) -> bool:
+    def _score(self, player_idx, win_tile, is_tsumo, is_chankan=False):
         """Check if a win would produce valid yaku (not just a pattern match)."""
         player = self.players[player_idx]
         hand = player.hand
@@ -323,7 +124,7 @@ class RoundState:
             test_hand = hand.clone()
             test_hand.closed_tiles.append(win_tile)
 
-        result = calculate_score(
+        return calculate_score(
             hand=test_hand,
             win_tile=win_tile,
             is_tsumo=is_tsumo,
@@ -337,56 +138,77 @@ class RoundState:
             is_double_riichi=hand.is_double_riichi,
             is_ippatsu=hand.is_ippatsu,
             is_haitei=self.is_haitei if is_tsumo else False,
-            is_houtei=(self.wall.remaining == 0) if not is_tsumo else False,
-            is_rinshan=self.is_rinshan,
+            is_houtei=not is_tsumo and not is_chankan and self.wall.is_empty,
+            is_rinshan=is_tsumo and self.is_rinshan,
             is_chankan=is_chankan,
-            is_tenhou=(player.is_dealer and self.first_draw[player_idx]
-                       and self._no_calls_made()),
-            is_chiihou=(not player.is_dealer and self.first_draw[player_idx]
-                        and self._no_calls_made()),
+            is_tenhou=(
+                is_tsumo
+                and player.is_dealer
+                and self.first_draw[player_idx]
+                and self._no_calls_made()
+            ),
+            is_chiihou=(
+                is_tsumo
+                and not player.is_dealer
+                and self.first_draw[player_idx]
+                and self._no_calls_made()
+            ),
             is_sanma=self.is_sanma,
             kita_count=len(player.kita_tiles),
         )
-        return result is not None
 
     def process_draw(self, player_idx: int) -> Optional[Tile]:
         """Draw a tile for a player. Returns None if wall is empty."""
         if self.wall.is_empty:
             return None
 
+        # Low-level callers advancing directly to the next draw have also
+        # closed the previous response window. Acceptance is idempotent.
+        self.accept_riichi()
+        self.is_rinshan = False
         self.is_haitei = self.wall.remaining == 1
         tile = self.wall.draw()
         if tile:
             self.players[player_idx].hand.draw(tile)
-            self.event_bus.emit(GameEvent(EventType.DRAW, {
-                "player": player_idx,
-                "tile": tile,
-            }))
+            self.event_bus.emit(
+                GameEvent(
+                    EventType.DRAW,
+                    {
+                        "player": player_idx,
+                        "tile": tile,
+                    },
+                )
+            )
         return tile
 
     def process_rinshan_draw(self, player_idx: int) -> Optional[Tile]:
         """Draw a rinshan tile after kan."""
         tile = self.wall.draw_rinshan()
+        self.is_haitei = False
+        self.response_kind = "discard"
+        self.last_discard, self.last_discard_player = None, -1
         if tile:
             self.players[player_idx].hand.draw(tile)
             self.is_rinshan = True
-            self.event_bus.emit(GameEvent(EventType.DRAW, {
-                "player": player_idx,
-                "tile": tile,
-                "is_rinshan": True,
-            }))
-            # For kakan, reveal the new dora after the replacement draw
-            # so it doesn't apply to the rinshan tile itself.
-            if self.pending_kakan_dora > 0:
-                self.wall.reveal_new_dora()
-                self.pending_kakan_dora -= 1
+            self.event_bus.emit(
+                GameEvent(
+                    EventType.DRAW,
+                    {
+                        "player": player_idx,
+                        "tile": tile,
+                        "is_rinshan": True,
+                    },
+                )
+            )
         return tile
 
     def process_discard(self, player_idx: int, tile: Tile):
         """Process a discard action."""
         hand = self.players[player_idx].hand
-        is_tsumogiri = (tile == hand.draw_tile)
+        is_tsumogiri = tile == hand.draw_tile
+        self._reveal_pending()
         hand.discard(tile, is_tsumogiri)
+        self.response_kind = "discard"
 
         self.last_discard = tile
         self.last_discard_player = player_idx
@@ -394,7 +216,7 @@ class RoundState:
 
         # Cancel only the discarding player's own ippatsu.
         # Other players' ippatsu is cancelled by calls (chi/pon/kan), not discards.
-        # Note: for riichi discards, process_riichi re-enables ippatsu after this.
+        # A new declaration gains ippatsu only upon acceptance.
         if self.players[player_idx].hand.is_ippatsu:
             self.players[player_idx].hand.is_ippatsu = False
 
@@ -403,11 +225,16 @@ class RoundState:
             self.first_draw[player_idx] = False
             self.first_discard_winds.append(tile.index34)
 
-        self.event_bus.emit(GameEvent(EventType.DISCARD, {
-            "player": player_idx,
-            "tile": tile,
-            "is_tsumogiri": is_tsumogiri,
-        }))
+        self.event_bus.emit(
+            GameEvent(
+                EventType.DISCARD,
+                {
+                    "player": player_idx,
+                    "tile": tile,
+                    "is_tsumogiri": is_tsumogiri,
+                },
+            )
+        )
 
     def process_call(self, action: Action):
         """Process a meld call (chi/pon/daiminkan)."""
@@ -421,7 +248,7 @@ class RoundState:
 
         # Move tiles from hand into the meld (the called tile stays external)
         for t in meld.tiles:
-            if t != meld.called_tile and t in hand.closed_tiles:
+            if t != meld.called_tile:
                 hand.closed_tiles.remove(t)
         hand.draw_tile = None
         hand.add_meld(meld)
@@ -433,20 +260,18 @@ class RoundState:
                 discarder_hand.discard_called[-1] = True
 
         if meld.meld_type == MeldType.DAIMINKAN:
-            self.kan_count_total += 1
-            self.wall.reveal_new_dora()
-            self.event_bus.emit(GameEvent(EventType.KAN, {
-                "player": player_idx,
-                "meld": meld,
-                "new_dora": self.wall.dora_indicators[-1],
-            }))
+            self._register_kan(player_idx, meld)
         else:
-            event_type = (EventType.CHI if meld.meld_type == MeldType.CHI
-                          else EventType.PON)
-            self.event_bus.emit(GameEvent(event_type, {
-                "player": player_idx,
-                "meld": meld,
-            }))
+            event_type = EventType.CHI if meld.meld_type == MeldType.CHI else EventType.PON
+            self.event_bus.emit(
+                GameEvent(
+                    event_type,
+                    {
+                        "player": player_idx,
+                        "meld": meld,
+                    },
+                )
+            )
 
     def process_ankan(self, player_idx: int, tiles: List[Tile]):
         """Process an ankan (closed kan)."""
@@ -456,26 +281,12 @@ class RoundState:
         hand.draw_tile = None
         meld = Meld(MeldType.ANKAN, tuple(tiles))
         hand.add_meld(meld)
-        self.kan_count_total += 1
-        self.wall.reveal_new_dora()
-
-        # Cancel all ippatsu
-        for p in self.players:
-            p.hand.is_ippatsu = False
-
-        self.event_bus.emit(GameEvent(EventType.KAN, {
-            "player": player_idx,
-            "meld": meld,
-            "new_dora": self.wall.dora_indicators[-1],
-        }))
+        self._register_kan(player_idx, meld)
 
     def process_shouminkan(self, player_idx: int, tile: Tile):
         """Process a shouminkan (added kan / promote pon)."""
         hand = self.players[player_idx].hand
-        hand.closed_tiles.remove(tile)
-        hand.draw_tile = None
-
-        # Find the pon meld to upgrade
+        # Validate the target pon before mutating the hand.
         for i, meld in enumerate(hand.melds):
             if meld.meld_type == MeldType.PON and meld.tile_index34 == tile.index34:
                 new_meld = Meld(
@@ -484,273 +295,179 @@ class RoundState:
                     meld.called_tile,
                     meld.from_player,
                 )
+                hand.closed_tiles.remove(tile)
+                hand.draw_tile = None
                 hand.melds[i] = new_meld
                 break
+        else:
+            raise ValueError("No matching pon for added kan")
 
+        self._register_kan(player_idx, new_meld)
+
+    @property
+    def can_kan(self):
+        return self.kan_count_total < 4 and self.wall.can_replace
+
+    @property
+    def four_kan_pending(self):
+        return (
+            self.rules.abort_four_kans
+            and self.kan_count_total == 4
+            and sum(any(m.is_kan for m in p.hand.melds) for p in self.players) > 1
+        )
+
+    def _reveal_pending(self):
+        while self.pending_kan_dora:
+            self.pending_kan_dora -= 1
+            self.wall.reveal_new_dora()
+            self.event_bus.emit(
+                GameEvent(
+                    EventType.DORA_REVEAL,
+                    {
+                        "player": self.current_player,
+                        "tile": self.wall.dora_indicators[-1],
+                    },
+                )
+            )
+
+    def _register_kan(self, player_idx, meld):
+        self._reveal_pending()
         self.kan_count_total += 1
-        # Reveal after the replacement draw (kakan chankan timing)
-        self.pending_kakan_dora += 1
-
-        # Cancel all ippatsu
-        for p in self.players:
-            p.hand.is_ippatsu = False
-
-        self.event_bus.emit(GameEvent(EventType.KAN, {
-            "player": player_idx,
-            "meld": new_meld,
-            "new_dora": self.wall.dora_indicators[-1],
-        }))
+        self.pending_kan_dora += 1
+        for player in self.players:
+            player.hand.is_ippatsu = False
+        self.event_bus.emit(GameEvent(EventType.KAN, {"player": player_idx, "meld": meld}))
+        if not meld.is_open or not self.rules.delayed_open_kan_dora:
+            self._reveal_pending()
 
     def process_riichi(self, player_idx: int, discard_tile: Tile):
-        """Process riichi declaration."""
-        hand = self.players[player_idx].hand
-
-        # Check for double riichi (first turn, no calls made)
-        is_double = self.first_draw[player_idx] and self._no_calls_made()
-
-        hand.is_riichi = True
-        hand.is_ippatsu = True
-        if is_double:
-            hand.is_double_riichi = True
-
-        self.riichi_declared_count += 1
-        self.players[player_idx].score -= 1000
-        self.riichi_sticks += 1
-
-        hand.riichi_discard_index = len(hand.discard_pool)
-
-        self.event_bus.emit(GameEvent(EventType.RIICHI_DECLARE, {
-            "player": player_idx,
-            "is_double": is_double,
-        }))
-
-        # Discard the riichi tile
+        """Declare intent. A ron on this discard voids the deposit."""
+        double = self.first_draw[player_idx] and self._no_calls_made()
+        self.pending_riichi = (player_idx, double)
+        self.event_bus.emit(
+            GameEvent(
+                EventType.RIICHI_DECLARE,
+                {
+                    "player": player_idx,
+                    "is_double": double,
+                },
+            )
+        )
         self.process_discard(player_idx, discard_tile)
-        # Re-enable ippatsu (discard cancels it, but riichi discard should keep it)
-        hand.is_ippatsu = True
 
-    def process_tsumo(self, player_idx: int) -> ScoreResult:
-        """Process tsumo (self-draw win)."""
-        player = self.players[player_idx]
+    def accept_riichi(self):
+        if self.pending_riichi is None:
+            return
+        seat, double = self.pending_riichi
+        self.pending_riichi = None
+        player = self.players[seat]
+        player.score -= 1000
+        self.deposits[seat] = 1000
+        self.riichi_sticks += 1
+        self.riichi_declared_count += 1
         hand = player.hand
-
-        result = calculate_score(
-            hand=hand,
-            win_tile=hand.draw_tile,
-            is_tsumo=True,
-            seat_wind_34=player.seat_wind.index34,
-            round_wind_34=self.round_wind.index34,
-            is_dealer=player.is_dealer,
-            dora_tiles_34=self.wall.get_dora_tiles_34(),
-            uradora_tiles_34=self.wall.get_uradora_tiles_34(),
-            honba=self.honba,
-            is_riichi=hand.is_riichi,
-            is_double_riichi=hand.is_double_riichi,
-            is_ippatsu=hand.is_ippatsu,
-            is_haitei=self.is_haitei,
-            is_rinshan=self.is_rinshan,
-            is_tenhou=(player.is_dealer and self.first_draw[player_idx]
-                       and self._no_calls_made()),
-            is_chiihou=(not player.is_dealer and self.first_draw[player_idx]
-                        and self._no_calls_made()),
-            is_sanma=self.is_sanma,
-            kita_count=len(player.kita_tiles),
+        hand.is_riichi = hand.is_ippatsu = True
+        hand.is_double_riichi = double
+        hand.riichi_discard_index = len(hand.discard_pool) - 1
+        self.event_bus.emit(
+            GameEvent(
+                EventType.RIICHI_ACCEPTED,
+                {
+                    "player": seat,
+                    "is_double": double,
+                },
+            )
         )
 
-        if result:
-            self.event_bus.emit(GameEvent(EventType.TSUMO, {
-                "player": player_idx,
-                "score_result": result,
-            }))
-
-            # Calculate score changes
-            round_result = RoundResult(self.num_players)
-            round_result.winners = [player_idx]
-            round_result.score_results = [(player_idx, result)]
-
-            if player.is_dealer:
-                for i in range(self.num_players):
-                    if i != player_idx:
-                        round_result.score_changes[i] = -result.non_dealer_payment
-                        round_result.score_changes[player_idx] += result.non_dealer_payment
-            else:
-                for i in range(self.num_players):
-                    if i == player_idx:
-                        continue
-                    if self.players[i].is_dealer:
-                        round_result.score_changes[i] = -result.dealer_payment
-                        round_result.score_changes[player_idx] += result.dealer_payment
-                    else:
-                        round_result.score_changes[i] = -result.non_dealer_payment
-                        round_result.score_changes[player_idx] += result.non_dealer_payment
-
-            # Riichi sticks go to winner
-            round_result.score_changes[player_idx] += self.riichi_sticks * 1000
-            round_result.riichi_sticks_winner = player_idx
-
-            round_result.dealer_continues = player.is_dealer
-            self.result = round_result
+    def process_tsumo(self, player_idx):
+        tile = self.players[player_idx].hand.draw_tile
+        if tile is None:
+            return None
+        score = self._score(player_idx, tile, True)
+        if score:
+            self.result = settle_win(self, [(player_idx, score)], tile=tile)
             self.is_finished = True
+            self.event_bus.emit(
+                GameEvent(
+                    EventType.TSUMO,
+                    {
+                        "player": player_idx,
+                        "score_result": score,
+                        "tile": tile,
+                    },
+                )
+            )
+        return score
 
-        return result
+    def process_ron(self, winner_idx, loser_idx, win_tile, is_chankan=False):
+        return self._score(winner_idx, win_tile, False, is_chankan)
 
-    def process_ron(self, winner_idx: int, loser_idx: int,
-                    win_tile: Tile,
-                    is_chankan: bool = False) -> Optional[ScoreResult]:
-        """Process ron (win off discard)."""
-        player = self.players[winner_idx]
-        hand = player.hand
-
-        # Temporarily add the win tile for scoring
-        test_hand = hand.clone()
-        test_hand.closed_tiles.append(win_tile)
-
-        is_last_tile = self.wall.remaining == 0
-
-        result = calculate_score(
-            hand=test_hand,
-            win_tile=win_tile,
-            is_tsumo=False,
-            seat_wind_34=player.seat_wind.index34,
-            round_wind_34=self.round_wind.index34,
-            is_dealer=player.is_dealer,
-            dora_tiles_34=self.wall.get_dora_tiles_34(),
-            uradora_tiles_34=self.wall.get_uradora_tiles_34(),
-            honba=self.honba,
-            is_riichi=hand.is_riichi,
-            is_double_riichi=hand.is_double_riichi,
-            is_ippatsu=hand.is_ippatsu,
-            is_houtei=is_last_tile,
-            is_chankan=is_chankan,
-            is_sanma=self.is_sanma,
-            kita_count=len(player.kita_tiles),
-        )
-
-        return result
-
-    def process_ron_result(self, winners: List[Tuple[int, ScoreResult]],
-                           loser_idx: int,
-                           win_tile: Optional["Tile"] = None):
-        """Finalize ron results (supports multiple winners / double ron)."""
-        round_result = RoundResult(self.num_players)
-        round_result.loser = loser_idx
-        round_result.win_tile = win_tile
-
-        total_from_loser = 0
-        for winner_idx, result in winners:
-            round_result.winners.append(winner_idx)
-            round_result.score_results.append((winner_idx, result))
-            round_result.score_changes[winner_idx] += result.ron_payment
-            total_from_loser += result.ron_payment
-
-            self.event_bus.emit(GameEvent(EventType.RON, {
-                "player": winner_idx,
-                "from_player": loser_idx,
-                "score_result": result,
-            }))
-
-        round_result.score_changes[loser_idx] -= total_from_loser
-
-        # Riichi sticks go to closest winner (head bump / 頭ハネ)
-        closest = self._closest_player(loser_idx, [w for w, _ in winners])
-        round_result.score_changes[closest] += self.riichi_sticks * 1000
-        round_result.riichi_sticks_winner = closest
-
-        round_result.dealer_continues = any(
-            self.players[w].is_dealer for w, _ in winners
-        )
-
-        self.result = round_result
+    def process_ron_result(self, winners, loser_idx, win_tile=None):
+        self.pending_riichi = None
+        self.result = settle_win(self, winners, loser_idx, win_tile)
         self.is_finished = True
+        for seat, score in self.result.score_results:
+            self.event_bus.emit(
+                GameEvent(
+                    EventType.RON,
+                    {
+                        "player": seat,
+                        "from_player": loser_idx,
+                        "score_result": score,
+                        "tile": win_tile,
+                        "source": self.response_kind,
+                    },
+                )
+            )
+
+    def process_exhaustive_draw(self):
+        self.result = settle_draw(self)
+        self.is_finished = True
+        self.event_bus.emit(
+            GameEvent(
+                EventType.EXHAUSTIVE_DRAW,
+                {
+                    "tenpai_players": self.result.tenpai_players,
+                    "nagashi_players": self.result.nagashi_players,
+                },
+            )
+        )
+
+    def process_abortive_draw(self, draw_type):
+        self.pending_riichi = None
+        self.result = settle_draw(self, draw_type)
+        self.is_finished = True
+        self.event_bus.emit(GameEvent(EventType.ABORTIVE_DRAW, {"type": draw_type}))
 
     def check_abortive_draw(self) -> Optional[str]:
         """Check for abortive draw conditions."""
         # Four winds (四風連打) - all 4 first discards are the same wind
-        if (len(self.first_discard_winds) == self.num_players and
-                all(w == self.first_discard_winds[0] for w in self.first_discard_winds) and
-                27 <= self.first_discard_winds[0] <= 30):
+        if (
+            not self.is_sanma
+            and self._no_calls_made()
+            and len(self.first_discard_winds) == 4
+            and all(w == self.first_discard_winds[0] for w in self.first_discard_winds)
+            and 27 <= self.first_discard_winds[0] <= 30
+        ):
             return "4wind"
 
         # Four kans by different players (四開槓)
-        if self.kan_count_total >= 4:
-            kan_players = set()
-            for p in self.players[:self.num_players]:
-                for m in p.hand.melds:
-                    if m.is_kan:
-                        kan_players.add(p.seat)
-            if len(kan_players) >= 2:
-                return "4kan"
+        if self.four_kan_pending:
+            return "4kan"
 
-        # Four riichi (四家立直)
-        if self.riichi_declared_count >= self.num_players:
+        if not self.is_sanma and self.riichi_declared_count == 4:
             return "4riichi"
 
         return None
-
-    def process_exhaustive_draw(self):
-        """Handle exhaustive draw (荒牌流局) with tenpai payments."""
-        round_result = RoundResult(self.num_players)
-        round_result.is_draw = True
-        round_result.draw_type = "exhaustive"
-
-        tenpai_players = []
-        for i in range(self.num_players):
-            hand = self.players[i].hand
-            closed_34 = hand.to_34_array()
-            if get_waiting_tiles(closed_34):
-                tenpai_players.append(i)
-
-        round_result.tenpai_players = tenpai_players
-        noten_players = [i for i in range(self.num_players) if i not in tenpai_players]
-
-        # Tenpai payments: 3000 total from noten to tenpai
-        if 0 < len(tenpai_players) < self.num_players:
-            total_payment = 3000
-            pay_per_noten = total_payment // len(noten_players)
-            receive_per_tenpai = total_payment // len(tenpai_players)
-
-            for i in noten_players:
-                round_result.score_changes[i] -= pay_per_noten
-            for i in tenpai_players:
-                round_result.score_changes[i] += receive_per_tenpai
-
-        # Dealer continues if tenpai
-        dealer_idx = next(
-            (i for i in range(self.num_players) if self.players[i].is_dealer),
-            0  # Default to player 0 if no dealer flag is set
-        )
-        round_result.dealer_continues = dealer_idx in tenpai_players
-        round_result.riichi_sticks_on_table = self.riichi_sticks
-
-        self.result = round_result
-        self.is_finished = True
-
-        self.event_bus.emit(GameEvent(EventType.EXHAUSTIVE_DRAW, {
-            "tenpai_players": tenpai_players,
-        }))
-
-    def process_abortive_draw(self, draw_type: str):
-        """Handle abortive draw."""
-        round_result = RoundResult(self.num_players)
-        round_result.is_draw = True
-        round_result.draw_type = draw_type
-        round_result.dealer_continues = True  # Dealer always continues on abortive
-        round_result.riichi_sticks_on_table = self.riichi_sticks
-
-        self.result = round_result
-        self.is_finished = True
-
-        self.event_bus.emit(GameEvent(EventType.ABORTIVE_DRAW, {
-            "type": draw_type,
-        }))
 
     def update_temp_furiten(self, discard_player: int, discard_tile: Tile):
         """Update temporary furiten for all other players."""
         tile_34 = discard_tile.index34
         for i in range(self.num_players):
             if i != discard_player:
-                waits = get_hand_waiting_tiles(self.players[i].hand)
-                if tile_34 in waits:
+                counts = self.players[i].hand.to_34_array()
+                counts[tile_34] += 1
+                if counts[tile_34] <= 4 and is_agari(counts):
                     self.temp_furiten[i].add(tile_34)
                     if self.players[i].hand.is_riichi:
                         self.riichi_furiten[i].add(tile_34)
@@ -764,253 +481,32 @@ class RoundState:
         """Get the next player index."""
         return (current + 1) % self.num_players
 
-    def _closest_player(self, from_player: int, candidates: List[int]) -> int:
-        """Find the closest player in turn order (for head bump)."""
-        for offset in range(1, self.num_players):
-            check = (from_player + offset) % self.num_players
-            if check in candidates:
-                return check
-        return candidates[0]
+    def kita_tile(self, player_idx: int) -> Tile:
+        hand = self.players[player_idx].hand
+        if hand.draw_tile and hand.draw_tile.index34 == 30:
+            return hand.draw_tile
+        return next(t for t in hand.closed_tiles if t.index34 == 30)
 
     def process_kita(self, player_idx: int):
         """Process kita (north tile declaration in sanma)."""
         hand = self.players[player_idx].hand
-        north_tile = next(t for t in hand.closed_tiles if t.index34 == 30)
+        north_tile = self.kita_tile(player_idx)
         hand.closed_tiles.remove(north_tile)
         hand.draw_tile = None
         self.players[player_idx].kita_tiles.append(north_tile)
+        # A successful extraction closes the delayed open-kan window before the next draw.
+        self._reveal_pending()
 
         # Cancel all ippatsu
         for p in self.players:
             p.hand.is_ippatsu = False
 
-        self.event_bus.emit(GameEvent(EventType.KITA, {
-            "player": player_idx,
-        }))
-
-
-def run_round(round_state: RoundState, get_player_action) -> RoundResult:
-    """Execute a complete round.
-
-    Args:
-        round_state: The round state
-        get_player_action: Callable(player_idx, available_actions) -> Action
-
-    Returns:
-        RoundResult with final scores and outcomes.
-    """
-    rs = round_state
-    rs.deal_tiles()
-
-    current = rs.current_player
-    need_draw = True
-    post_call_discard = False  # After chi/pon: only discard allowed
-
-    while not rs.is_finished:
-        # --- DRAW PHASE ---
-        if need_draw:
-            if rs.wall.is_empty:
-                rs.process_exhaustive_draw()
-                break
-
-            tile = rs.process_draw(current)
-            if tile is None:
-                rs.process_exhaustive_draw()
-                break
-
-            rs.clear_temp_furiten(current)
-            rs.turn_count += 1
-
-        need_draw = True
-
-        # --- ACTION PHASE ---
-        if post_call_discard:
-            # After chi/pon: only discard allowed (no tsumo/ankan/etc.)
-            available = AvailableActions(player=current)
-            available.can_discard = list(rs.players[current].hand.closed_tiles)
-            post_call_discard = False
-        else:
-            available = rs.get_draw_actions(current)
-
-        action = get_player_action(current, available)
-
-        if action.action_type == ActionType.TSUMO:
-            rs.process_tsumo(current)
-            if rs.is_finished:
-                break
-            # Safety: tsumo failed (no yaku), force tsumogiri
-            draw = rs.players[current].hand.draw_tile
-            if draw:
-                rs.process_discard(current, draw)
-
-        elif action.action_type == ActionType.KYUUSHU:
-            rs.process_abortive_draw("kyuushu")
-            break
-
-        elif action.action_type == ActionType.ANKAN:
-            rs.process_ankan(current, [t for tiles in available.can_ankan
-                                        for t in tiles
-                                        if tiles[0].index34 == action.tile.index34])
-            rtile = rs.process_rinshan_draw(current)
-            if rtile is None:
-                rs.process_exhaustive_draw()
-                break
-
-            abort = rs.check_abortive_draw()
-            if abort:
-                rs.process_abortive_draw(abort)
-                break
-
-            need_draw = False
-            continue
-
-        elif action.action_type == ActionType.SHOUMINKAN:
-            # Update last_discard to the kan tile so UI highlights it correctly
-            rs.last_discard = action.tile
-            rs.last_discard_player = current
-            # Check chankan (robbing the kan)
-            chankan_winners = []
-            for i in range(rs.num_players):
-                if i == current:
-                    continue
-                resp = rs.get_response_actions(i, action.tile, current,
-                                               is_chankan=True)
-                if resp.can_ron:
-                    chankan_action = get_player_action(i, resp)
-                    if chankan_action.action_type == ActionType.RON:
-                        result = rs.process_ron(i, current, action.tile,
-                                                is_chankan=True)
-                        if result:
-                            chankan_winners.append((i, result))
-
-            if chankan_winners:
-                rs.process_ron_result(chankan_winners, current,
-                                      win_tile=action.tile)
-                break
-
-            rs.process_shouminkan(current, action.tile)
-            rtile = rs.process_rinshan_draw(current)
-            if rtile is None:
-                rs.process_exhaustive_draw()
-                break
-
-            abort = rs.check_abortive_draw()
-            if abort:
-                rs.process_abortive_draw(abort)
-                break
-
-            need_draw = False
-            continue
-
-        elif action.action_type == ActionType.KITA:
-            rs.process_kita(current)
-            # KITA draw is treated as rinshan (嶺上開花) in sanma
-            rs.is_rinshan = True
-            rtile = rs.process_draw(current)
-            if rtile is None:
-                rs.process_exhaustive_draw()
-                break
-            need_draw = False
-            continue
-
-        elif action.action_type == ActionType.RIICHI:
-            discard_tile = action.riichi_discard or action.tile
-            rs.process_riichi(current, discard_tile)
-
-        elif action.action_type == ActionType.DISCARD:
-            rs.process_discard(current, action.tile)
-
-        else:
-            # Fallback: discard draw tile or first available
-            if rs.players[current].hand.draw_tile:
-                rs.process_discard(current, rs.players[current].hand.draw_tile)
-            elif available.can_discard:
-                rs.process_discard(current, available.can_discard[0])
-
-        # --- RESPONSE PHASE ---
-        discard_tile = rs.last_discard
-        discard_player = rs.last_discard_player
-
-        if discard_tile is None:
-            current = rs.next_player(current)
-            continue
-
-        # Collect all response actions and prompt each player ONCE
-        player_choices = {}
-        for offset in range(1, rs.num_players):
-            i = (discard_player + offset) % rs.num_players
-            resp = rs.get_response_actions(i, discard_tile, discard_player)
-            has_any = (resp.can_ron or resp.can_pon or
-                       resp.can_daiminkan or resp.can_chi)
-            if has_any:
-                player_action = get_player_action(i, resp)
-                player_choices[i] = player_action
-
-        # Resolve by priority: RON > PON/KAN > CHI
-
-        # 1. RON (highest priority)
-        ron_actions = []
-        for offset in range(1, rs.num_players):
-            i = (discard_player + offset) % rs.num_players
-            if i in player_choices and player_choices[i].action_type == ActionType.RON:
-                result = rs.process_ron(i, discard_player, discard_tile)
-                if result:
-                    ron_actions.append((i, result))
-
-        if ron_actions:
-            if len(ron_actions) >= 3 and not rs.is_sanma:
-                rs.process_abortive_draw("triple_ron")
-                break
-            rs.process_ron_result(ron_actions, discard_player,
-                                  win_tile=discard_tile)
-            break
-
-        # Update temp furiten AFTER response collection:
-        # players who could have ronned but didn't are now temp furiten
-        rs.update_temp_furiten(discard_player, discard_tile)
-
-        # 2. PON / DAIMINKAN (medium priority)
-        call_action = None
-        for offset in range(1, rs.num_players):
-            i = (discard_player + offset) % rs.num_players
-            if i in player_choices:
-                if player_choices[i].action_type in (ActionType.PON, ActionType.DAIMINKAN):
-                    call_action = player_choices[i]
-                    break
-
-        # 3. CHI (lowest priority, only next player)
-        if call_action is None:
-            next_p = rs.next_player(discard_player)
-            if next_p in player_choices:
-                if player_choices[next_p].action_type == ActionType.CHI:
-                    call_action = player_choices[next_p]
-
-        if call_action:
-            rs.process_call(call_action)
-            current = call_action.player
-
-            if call_action.action_type == ActionType.DAIMINKAN:
-                rtile = rs.process_rinshan_draw(current)
-                if rtile is None:
-                    rs.process_exhaustive_draw()
-                    break
-                abort = rs.check_abortive_draw()
-                if abort:
-                    rs.process_abortive_draw(abort)
-                    break
-                need_draw = False
-                continue
-            else:
-                # After chi/pon: loop back to action phase for discard only
-                need_draw = False
-                post_call_discard = True
-                continue
-        else:
-            # No calls, move to next player
-            abort = rs.check_abortive_draw()
-            if abort:
-                rs.process_abortive_draw(abort)
-                break
-            current = rs.next_player(current)
-
-    return rs.result
+        self.event_bus.emit(
+            GameEvent(
+                EventType.KITA,
+                {
+                    "player": player_idx,
+                    "tile": north_tile,
+                },
+            )
+        )

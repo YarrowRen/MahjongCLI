@@ -5,27 +5,32 @@ This is the package entry point, invoked by the `riichi` console command.
 """
 
 import time
+from dataclasses import asdict
 
 from rich.console import Console
 from rich.panel import Panel
 
+from mahjong.engine.ai_delay import AI_DELAY_PRESETS, AIDelay
 from mahjong.engine.event import EventBus, EventType, GameEvent
 from mahjong.engine.game import GameConfig, GameState
+from mahjong.engine.game_logger import GameLogger
 from mahjong.engine.round import run_round
+from mahjong.engine.time_control import TIME_CONTROL_PRESETS, TimeControl
 from mahjong.player.base import build_game_view
 from mahjong.player.greedy_ai import GreedyAI
 from mahjong.player.human import HumanPlayer
-from mahjong.ui.renderer import Renderer
 from mahjong.ui.board_layout import (
-    render_win_announcement, render_yaku_summary, render_draw_screen,
-    render_scores, render_score_changes, render_game_end,
-    render_round_end_hands
+    render_draw_screen,
+    render_game_end,
+    render_round_end_hands,
+    render_score_changes,
+    render_scores,
+    render_win_announcement,
+    render_yaku_summary,
 )
-from mahjong.engine.game_logger import GameLogger
-from mahjong.engine.time_control import TIME_CONTROL_PRESETS, TimeControl
-from mahjong.engine.ai_delay import AI_DELAY_PRESETS, AIDelay
-from mahjong.ui.i18n import t, set_language, get_language
+from mahjong.ui.i18n import get_language, set_language, t
 from mahjong.ui.labels import round_label
+from mahjong.ui.renderer import Renderer
 
 console = Console()
 
@@ -50,7 +55,7 @@ def _change_language():
             elif choice == 3:
                 set_language("en")
                 return
-        except (ValueError, EOFError):
+        except ValueError:
             pass
         console.print("  [red]Invalid / 无效 / 無効[/red]")
 
@@ -70,7 +75,7 @@ def _choose_time_control(current: TimeControl) -> TimeControl:
             ).strip())
             if 0 <= idx < len(TIME_CONTROL_PRESETS):
                 return TIME_CONTROL_PRESETS[idx]
-        except (ValueError, EOFError):
+        except ValueError:
             pass
         console.print(f"  [red]{t('prompt.invalid_input')}[/red]")
 
@@ -90,7 +95,7 @@ def _choose_ai_delay(current: AIDelay) -> AIDelay:
             ).strip())
             if 0 <= idx < len(AI_DELAY_PRESETS):
                 return AI_DELAY_PRESETS[idx]
-        except (ValueError, EOFError):
+        except ValueError:
             pass
         console.print(f"  [red]{t('prompt.invalid_input')}[/red]")
 
@@ -124,7 +129,7 @@ def show_settings(current_time_control: TimeControl,
                 choice = int(console.input(f"  > {t('prompt.choose_mode', n=3)} ").strip())
                 if 0 <= choice <= 3:
                     break
-            except (ValueError, EOFError):
+            except ValueError:
                 pass
             console.print(f"  [red]{t('prompt.invalid_input')}[/red]")
 
@@ -164,7 +169,7 @@ def show_menu() -> int:
             choice = int(console.input(f"  > {t('prompt.choose_mode', n=7)} ").strip())
             if 0 <= choice <= 7:
                 return choice
-        except (ValueError, EOFError):
+        except ValueError:
             pass
         console.print(f"  [red]{t('prompt.invalid_input')}[/red]")
 
@@ -219,6 +224,8 @@ def play_game(choice: int, time_control: TimeControl, ai_delay: AIDelay):
         "is_sanma": config.is_sanma,
         "is_tonpuu": config.is_tonpuu,
         "starting_score": config.starting_score,
+        "target_score": config.target_score,
+        "rules": asdict(config.rules),
     })
     logger.subscribe_events(event_bus)
 
@@ -234,44 +241,26 @@ def play_game(choice: int, time_control: TimeControl, ai_delay: AIDelay):
     if not is_spectator:
         renderer.pause()
 
-    round_count = 0
-
     while not game.is_finished:
         round_state = game.setup_round()
         label = round_label(game.round_wind, game.round_number, game.honba)
         console.print(f"\n  [bold cyan]{'='*50}[/bold cyan]")
         console.print(f"  [bold]{label}[/bold]")
 
-        def get_action(player_idx, available):
-            """Route action requests to appropriate player."""
-            player = players[player_idx]
-
-            if isinstance(player, GreedyAI):
-                # Render current board state (from seat-0 perspective) before AI thinks,
-                # so the human sees each board update immediately (e.g. their own discard,
-                # previous AI discard) rather than waiting until their next turn.
-                gv_render = build_game_view(
-                    0, game.players,
-                    game.round_wind, game.honba, game.riichi_sticks,
-                    round_state.wall.remaining,
-                    round_state.wall.dora_indicators,
-                    label,
-                    round_state.last_discard,
-                    round_state.last_discard_player,
-                )
-                renderer.render_game_view(gv_render)
-                time.sleep(ai_delay.get_delay())
-
-            gv = build_game_view(
-                player_idx, game.players,
-                game.round_wind, game.honba, game.riichi_sticks,
-                round_state.wall.remaining,
-                round_state.wall.dora_indicators,
-                label,
-                round_state.last_discard,
-                round_state.last_discard_player,
+        def view_for(seat):
+            return build_game_view(
+                seat, game.players, game.round_wind, game.honba,
+                round_state.riichi_sticks, round_state.wall.remaining,
+                round_state.wall.dora_indicators, label, round_state.last_discard,
+                round_state.last_discard_player, round_state.response_kind,
             )
-            return player.choose_action(gv, available)
+
+        def get_action(player_idx, available):
+            player = players[player_idx]
+            if isinstance(player, GreedyAI):
+                renderer.render_game_view(view_for(0))
+                time.sleep(ai_delay.get_delay())
+            return player.choose_action(view_for(player_idx), available)
 
         result = run_round(round_state, get_action)
 
@@ -285,7 +274,6 @@ def play_game(choice: int, time_control: TimeControl, ai_delay: AIDelay):
         _show_round_result(game, result, player_names)
 
         game.advance_round(result)
-        round_count += 1
 
         if not game.is_finished:
             if not is_spectator:
@@ -295,9 +283,12 @@ def play_game(choice: int, time_control: TimeControl, ai_delay: AIDelay):
     render_game_end(console, [(p.name, p.score) for p in game.players])
 
     # Save game log
-    final_scores = {p.name: p.score for p in game.players}
-    log_path = logger.save(final_scores)
-    console.print(f"  [dim]{t('msg.log_saved', path=log_path)}[/dim]")
+    try:
+        log_path = logger.save([p.score for p in game.players])
+    except OSError as exc:
+        console.print(f"  {t('msg.log_error')}: {exc}", markup=False)
+    else:
+        console.print(f"  {t('msg.log_saved', path=log_path)}", markup=False)
 
 
 def _show_round_result(game, result, player_names):
@@ -311,6 +302,8 @@ def _show_round_result(game, result, player_names):
             render_draw_screen(console, result.draw_type, tenpai_info)
         else:
             render_draw_screen(console, result.draw_type)
+        for seat in result.nagashi_players:
+            console.print(f"  {player_names[seat]}  {t('draw.nagashi')}")
     else:
         # Announcement banners only (no yaku yet — shown after hands)
         for winner_idx, score_result in result.score_results:
@@ -334,7 +327,7 @@ def _show_round_result(game, result, player_names):
     # Merged score change + post-change score table
     current_scores = [p.score + result.score_changes[i]
                       for i, p in enumerate(game.players)]
-    render_score_changes(console, player_names, result.score_changes, current_scores)
+    render_score_changes(console, player_names, result.net_changes, current_scores)
 
 
 def main():

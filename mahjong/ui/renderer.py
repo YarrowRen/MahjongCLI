@@ -7,10 +7,10 @@ must be shown the moment it happens inside the engine loop.
 
 from rich.console import Console
 
-from mahjong.player.base import GameView
 from mahjong.engine.action import AvailableActions
 from mahjong.engine.event import EventBus, EventType, GameEvent
-from mahjong.ui.board_layout import render_board, render_action_prompt
+from mahjong.player.base import GameView
+from mahjong.ui.board_layout import render_action_prompt, render_board
 from mahjong.ui.i18n import t
 
 

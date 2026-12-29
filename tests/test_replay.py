@@ -71,10 +71,35 @@ def _generate_log(tmp_path, seed: int, config: GameConfig) -> str:
     while not game.is_finished:
         round_state = game.setup_round()
 
+        live_replay = None
+
+        def check_replay(rr):
+            rr.goto(rr.num_steps)
+            assert rr.remaining == round_state.wall.remaining
+            assert rr.dora_indicators == round_state.wall.dora_indicators
+            assert rr.riichi_sticks == round_state.riichi_sticks
+            assert rr.scores == [p.score for p in game.players]
+            for p, replay in zip(game.players, rr.players, strict=True):
+                assert sorted(p.hand.closed_tiles) == sorted(replay.closed)
+                assert replay.discards == p.hand.discard_pool
+                assert replay.discard_called == p.hand.discard_called
+                assert replay.is_riichi == p.hand.is_riichi
+                assert replay.kita_count == len(p.kita_tiles)
+                assert [tuple(m.tiles) for m in replay.melds] == [m.tiles for m in p.hand.melds]
+                assert replay.draw_tile == p.hand.draw_tile
+                for recorded, actual in zip(replay.melds, p.hand.melds, strict=True):
+                    assert recorded.kind == actual.meld_type.value
+                    assert recorded.from_player == actual.from_player
+                    assert recorded.called_tile == actual.called_tile
+
         def get_action(player_idx, available):
+            nonlocal live_replay
+            if live_replay is None:
+                live_replay = RoundReplay(logger.rounds[-1], names, config.is_sanma)
+            check_replay(live_replay)
             gv = build_game_view(
                 player_idx, game.players,
-                game.round_wind, game.honba, game.riichi_sticks,
+                game.round_wind, game.honba, round_state.riichi_sticks,
                 round_state.wall.remaining,
                 round_state.wall.dora_indicators,
             )
@@ -82,6 +107,9 @@ def _generate_log(tmp_path, seed: int, config: GameConfig) -> str:
 
         result = run_round(round_state, get_action)
         logger.end_round(result)
+        rr = RoundReplay(logger.rounds[-1], names, config.is_sanma)
+        check_replay(rr)
+        assert rr.result["net_by_seat"] == result.net_changes
         game.advance_round(result)
 
     return logger.save({p.name: p.score for p in game.players})

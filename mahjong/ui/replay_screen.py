@@ -13,11 +13,13 @@ from mahjong.core.player_state import Wind
 from mahjong.replay.loader import GameSummary, list_game_logs, load_game
 from mahjong.replay.state import RoundReplay, parse_tile_str
 from mahjong.ui.board_layout import _render_melds_line
-from mahjong.ui.i18n import t, translate_yaku, get_draw_message
+from mahjong.ui.i18n import get_draw_message, t, translate_yaku
 from mahjong.ui.labels import wind_display
 from mahjong.ui.tile_display import (
-    tile_to_rich_text, tiles_to_rich_text, tile_to_display_str,
     format_discard_pool,
+    tile_to_display_str,
+    tile_to_rich_text,
+    tiles_to_rich_text,
 )
 
 _KANJI_TO_WIND = {"東": Wind.EAST, "南": Wind.SOUTH,
@@ -40,7 +42,10 @@ def show_replay_browser(console: Console):
         idx = _read_index(console, t('replay.select_game'), len(summaries))
         if idx is None or idx == 0:
             return
-        _browse_game(console, summaries[idx - 1])
+        try:
+            _browse_game(console, summaries[idx - 1])
+        except (OSError, KeyError, IndexError, TypeError, ValueError, AttributeError, StopIteration):
+            console.print(t("replay.invalid"), style="red")
 
 
 def _game_line(s: GameSummary) -> str:
@@ -120,6 +125,8 @@ def _render_board(console: Console, rr: RoundReplay):
     header.append(f"  {t('label.dora')}: ")
     header.append_text(tiles_to_rich_text(rr.dora_indicators))
     header.append(f"   {t('label.remaining', n=rr.remaining)}")
+    if rr.version >= 2:
+        header.append("   " + t("label.riichi_sticks", n=rr.riichi_sticks))
     console.print(Panel(header, title=f"[bold]{t('replay.title')}[/bold]",
                         border_style="cyan"))
 
@@ -140,10 +147,13 @@ def _render_player(console: Console, rr: RoundReplay, p):
               if p.is_riichi else "")
     kita = (f" [yellow]{t('replay.kita_count', n=p.kita_count)}[/yellow]"
             if p.kita_count else "")
-    console.print(f"  [bold]{p.name}[/bold] ({wind_str}{dealer}){riichi}{kita}")
+    points = f" {rr.scores[p.seat]}" if rr.data.get("scores") else ""
+    console.print(f"  [bold]{p.name}{points}[/bold] ({wind_str}{dealer}){riichi}{kita}")
 
     hand_text = Text(f"  {t('label.hand_tiles')} ")
-    shown = [tile for tile in p.closed if tile is not p.draw_tile]
+    shown = list(p.closed)
+    if p.draw_tile is not None:
+        shown.remove(p.draw_tile)
     for tile in sorted(shown):
         hand_text.append_text(tile_to_rich_text(tile))
         hand_text.append(" ")
@@ -178,6 +188,12 @@ def _action_description(rr: RoundReplay) -> str:
     kind = action["action"]
     player = action["player"]
 
+    if kind == "dora":
+        return f"{t('label.dora')} {action['tile']}"
+    if kind == "riichi_declare":
+        return t("msg.riichi_declare", player=player)
+    if kind == "riichi" and rr.version >= 2:
+        return f"{player}  {t('label.riichi_mark')} −1000"
     if kind == "draw":
         tile = tile_to_display_str(parse_tile_str(action["tile"]))
         return t('replay.act.draw', player=player, tile=tile)
@@ -190,8 +206,10 @@ def _action_description(rr: RoundReplay) -> str:
                 "riichi", "kita", "tsumo"):
         return t(f'replay.act.{kind}', player=player)
     if kind == "ron":
-        return t('replay.act.ron', player=player,
-                 from_player=action.get("from_player", ""))
+        desc = t('replay.act.ron', player=player, from_player=action.get("from_player", ""))
+        if action.get("source") in ("chankan", "kita"):
+            desc += " " + t("label." + action["source"])
+        return desc + " " + action.get("tile", "")
     return f"{player}: {kind}"
 
 
@@ -203,6 +221,8 @@ def _render_result(console: Console, rr: RoundReplay):
 
     if result.get("is_draw"):
         msg = get_draw_message(result.get("draw_type") or "exhaustive")
+        if result.get("nagashi"):
+            msg += "  " + ", ".join(rr.player_names[i] for i in result["nagashi"])
         console.print(Panel(f"[bold yellow]{msg}[/bold yellow]",
                             border_style="yellow"))
     else:

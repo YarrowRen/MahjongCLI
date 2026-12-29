@@ -1,14 +1,21 @@
 """Score calculation - convert han + fu to points."""
 
-from typing import List, Tuple, Optional
 from dataclasses import dataclass
+from typing import List, Optional
 
-from mahjong.core.tile import Tile, tiles_to_34_array
-from mahjong.core.meld import Meld
 from mahjong.core.hand import Hand
-from mahjong.rules.agari import decompose_standard, is_chiitoi_agari, is_kokushi_agari, Decomposition
-from mahjong.rules.yaku import HandContext, detect_all_yaku, total_han, has_yaku, YakuResult
+from mahjong.core.tile import Tile, tiles_to_34_array
+from mahjong.rules.agari import decompose_standard, is_chiitoi_agari, is_kokushi_agari
 from mahjong.rules.fu import calculate_fu
+from mahjong.rules.yaku import (
+    PIN_FU,
+    HandContext,
+    YakuResult,
+    detect_all_yaku,
+    has_yaku,
+    total_han,
+    yakuman_count,
+)
 
 
 @dataclass
@@ -26,6 +33,11 @@ class ScoreResult:
     is_dealer: bool
     is_tsumo: bool
     honba: int
+
+    @property
+    def yakuman_count(self) -> int:
+        """Genuine yakuman only. Kazoe never multiplies the limit."""
+        return yakuman_count(self.yaku)
 
     @property
     def is_yakuman(self) -> bool:
@@ -55,7 +67,7 @@ def calculate_score(
     kita_count: int = 0,
 ) -> Optional[ScoreResult]:
     """Calculate score for a winning hand. Returns None if no valid yaku."""
-    best_result = None
+    candidates = []
 
     # Count dora in all tiles
     all_tiles = list(hand.closed_tiles)
@@ -67,7 +79,7 @@ def calculate_score(
     # In sanma, kita tiles are removed from hand but still count as dora
     # when north is a dora indicator result.
     if is_sanma and kita_count > 0 and 30 in dora_tiles_34:
-        dora_count += kita_count
+        dora_count += kita_count * dora_tiles_34.count(30)
     red_dora_count = sum(1 for t in all_tiles if t.is_red)
 
     # Ura-dora only for riichi
@@ -75,7 +87,7 @@ def calculate_score(
     if is_riichi or is_double_riichi:
         uradora_count = sum(all_tiles_34[d] for d in uradora_tiles_34)
         if is_sanma and kita_count > 0 and 30 in uradora_tiles_34:
-            uradora_count += kita_count
+            uradora_count += kita_count * uradora_tiles_34.count(30)
 
     # Try all possible decompositions and pick the highest score
     closed_34 = hand.to_34_array()
@@ -91,8 +103,8 @@ def calculate_score(
             is_tenhou, is_chiihou, False, False,
         )
         result = _evaluate_context(ctx, is_dealer, honba, is_sanma)
-        if result and (best_result is None or result.total_points > best_result.total_points):
-            best_result = result
+        if result:
+            candidates.append(result)
 
     # Try chiitoi
     if is_chiitoi_agari(closed_34) and len(hand.melds) == 0:
@@ -104,8 +116,8 @@ def calculate_score(
             is_tenhou, is_chiihou, True, False,
         )
         result = _evaluate_context(ctx, is_dealer, honba, is_sanma)
-        if result and (best_result is None or result.total_points > best_result.total_points):
-            best_result = result
+        if result:
+            candidates.append(result)
 
     # Try kokushi
     if is_kokushi_agari(closed_34) and len(hand.melds) == 0:
@@ -117,10 +129,12 @@ def calculate_score(
             is_tenhou, is_chiihou, False, True,
         )
         result = _evaluate_context(ctx, is_dealer, honba, is_sanma)
-        if result and (best_result is None or result.total_points > best_result.total_points):
-            best_result = result
+        if result:
+            candidates.append(result)
 
-    return best_result
+    # Several decompositions can reach the same limit. Retain the higher-han
+    # explanation (e.g. a ryanmen pinfu win over a closed wait at haneman).
+    return max(candidates, key=lambda r: (r.total_points, r.yakuman_count, r.han, r.fu), default=None)
 
 
 def _build_context(
@@ -174,7 +188,7 @@ def _evaluate_context(ctx: HandContext, is_dealer: bool, honba: int,
     han_val = total_han(yaku_list)
 
     # Calculate fu
-    is_pinfu = any(name == "平和" for name, _ in yaku_list)
+    is_pinfu = any(name == PIN_FU for name, _ in yaku_list)
     if ctx.is_kokushi:
         fu_val = 30  # Kokushi: fixed 30 fu (but it's yakuman anyway)
     elif ctx.is_chiitoi:
@@ -187,7 +201,9 @@ def _evaluate_context(ctx: HandContext, is_dealer: bool, honba: int,
             is_pinfu, ctx.is_chiitoi,
         )
 
-    base_points = _calculate_base_points(han_val, fu_val)
+    # detect_all_yaku returns only yakuman if any genuine yakuman applies.
+    multiplier = yakuman_count(yaku_list)
+    base_points = 8000 * multiplier if multiplier else _calculate_base_points(han_val, fu_val)
 
     # Calculate actual payments
     return _build_score_result(

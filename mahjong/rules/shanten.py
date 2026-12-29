@@ -24,127 +24,68 @@ def _shanten_cached(key: tuple) -> int:
     )
 
 
+@lru_cache(maxsize=32768)
+def _groups(counts: tuple) -> tuple:
+    """Pareto frontier of (complete sets, partial sets, pair reserved as head).
+
+    Split by suit so repeated shapes are shared between AI discard simulations.
+    Honors form pairs and triplets only.
+    """
+    i = next((i for i, n in enumerate(counts) if n), None)
+    if i is None:
+        return ((0, 0, 0),)
+
+    best = {}
+
+    def take(indices, m=0, t=0, h=0):
+        rest = list(counts)
+        for index in indices:
+            rest[index] -= 1
+        for sets, partial, head in _groups(tuple(rest)):
+            if head + h <= 1 and sets + m <= 4:
+                key = sets + m, head + h
+                best[key] = max(best.get(key, 0), partial + t)
+
+    take((i,))
+    if counts[i] >= 3:
+        take((i, i, i), m=1)
+    if counts[i] >= 2:
+        take((i, i), h=1)
+        take((i, i), t=1)
+    if len(counts) == 9:
+        for j in range(i + 1, min(i + 3, 9)):
+            if counts[j]:
+                take((i, j), t=1)
+        if i <= 6 and counts[i + 1] and counts[i + 2]:
+            take((i, i + 1, i + 2), m=1)
+
+    return tuple((m, t, h) for (m, h), t in best.items())
+
+
 def shanten_standard(tiles_34: List[int]) -> int:
-    """Shanten for standard form (4 mentsu + 1 jantai).
-
-    Formula: shanten = (4 - mentsu) * 2 - 1 - partial
-    where partial = taatsu (partial sequences) + pairs as head candidate.
-    """
+    """Shanten of the concealed portion, including single-tile tanki waits."""
     total = sum(tiles_34)
-    # Number of mentsu we need from closed tiles
-    # With N melds already called, we need (4-N) mentsu + 1 head from closed
-    # total closed tiles = 3*(4-N)+2 when complete, meaning N = (14-total)//3
-    # But total could be 14,11,8,5,2 for 0,1,2,3,4 melds
-    if total > 14 or total < 2:
-        return 8  # Invalid
+    if not 1 <= total <= 14:
+        return 8
+    needed = 4 - (14 - total) // 3
+    states = {(0, 0): 0}
+    for start in (0, 9, 18, 27):
+        options = _groups(tuple(tiles_34[start : start + 9]))
+        combined = {}
+        for (sets, head), partial in states.items():
+            for m, t, h in options:
+                if head + h <= 1 and sets + m <= needed:
+                    key = sets + m, head + h
+                    combined[key] = max(combined.get(key, 0), partial + t)
+        states = combined
+    best = min(2 * (needed - m) - min(t, needed - m) - h for (m, h), t in states.items())
+    if best == 0 and total % 3 == 1 and 4 in tiles_34:
+        # Four copies in the concealed portion cannot wait for a fifth.
+        from mahjong.rules.agari import get_waiting_tiles
 
-    num_melds_called = (14 - total) // 3
-    mentsu_needed = 4 - num_melds_called
-
-    best = 8  # Worst case
-
-    # Try each tile as potential head
-    for head in range(34):
-        if tiles_34[head] >= 2:
-            tiles_34[head] -= 2
-            mentsu, partial = _count_mentsu_and_partial(tiles_34, mentsu_needed)
-            s = (mentsu_needed - mentsu) * 2 - 1 - partial
-            best = min(best, s)
-            tiles_34[head] += 2
-
-    # Also try without designating a head yet
-    mentsu, partial = _count_mentsu_and_partial(tiles_34, mentsu_needed)
-    s = (mentsu_needed - mentsu) * 2 - partial
-    best = min(best, s)
-
-    return max(best, -1)
-
-
-def _count_mentsu_and_partial(tiles_34: List[int], max_mentsu: int) -> tuple:
-    """Count mentsu and partial groups using backtracking.
-
-    Returns (mentsu_count, partial_count) that minimizes shanten.
-    """
-    best = [0, 0]  # [mentsu, partial]
-    tiles = list(tiles_34)
-    _backtrack(tiles, 0, 0, 0, max_mentsu, best)
-    return best[0], best[1]
-
-
-def _backtrack(tiles: List[int], idx: int, mentsu: int, partial: int,
-               max_mentsu: int, best: List[int]):
-    """Backtrack to find optimal mentsu + partial decomposition."""
-    # Pruning: can't do better than current best
-    # shanten = (max_mentsu - mentsu) * 2 - 1 - partial  (with head)
-    # We want to minimize this, so maximize mentsu*2 + partial
-    current_score = mentsu * 2 + partial
-    best_score = best[0] * 2 + best[1]
-
-    # Upper bound: remaining could contribute at most remaining_tiles//3 mentsu
-    # + remaining pairs/sequences as partial
-    if idx >= 34:
-        if current_score > best_score:
-            best[0] = mentsu
-            best[1] = partial
-        return
-
-    # Skip if this tile count is 0
-    if tiles[idx] == 0:
-        _backtrack(tiles, idx + 1, mentsu, partial, max_mentsu, best)
-        return
-
-    # Cap: mentsu + partial <= max_mentsu (4 or fewer groups needed)
-    can_add_mentsu = mentsu < max_mentsu
-    can_add_partial = (mentsu + partial) < max_mentsu
-
-    found_group = False
-
-    # Try koutsu (triplet)
-    if tiles[idx] >= 3 and can_add_mentsu:
-        found_group = True
-        tiles[idx] -= 3
-        _backtrack(tiles, idx, mentsu + 1, partial, max_mentsu, best)
-        tiles[idx] += 3
-
-    # Try shuntsu (sequence) for number tiles
-    if idx < 27 and idx % 9 <= 6 and can_add_mentsu:
-        if tiles[idx] >= 1 and tiles[idx + 1] >= 1 and tiles[idx + 2] >= 1:
-            found_group = True
-            tiles[idx] -= 1
-            tiles[idx + 1] -= 1
-            tiles[idx + 2] -= 1
-            _backtrack(tiles, idx, mentsu + 1, partial, max_mentsu, best)
-            tiles[idx] += 1
-            tiles[idx + 1] += 1
-            tiles[idx + 2] += 1
-
-    # Try partial groups (taatsu)
-    # Pair
-    if tiles[idx] >= 2 and can_add_partial:
-        tiles[idx] -= 2
-        _backtrack(tiles, idx, mentsu, partial + 1, max_mentsu, best)
-        tiles[idx] += 2
-
-    # Adjacent pair (e.g., 12, 23) for number tiles
-    if idx < 27 and idx % 9 <= 7 and can_add_partial:
-        if tiles[idx] >= 1 and tiles[idx + 1] >= 1:
-            tiles[idx] -= 1
-            tiles[idx + 1] -= 1
-            _backtrack(tiles, idx, mentsu, partial + 1, max_mentsu, best)
-            tiles[idx] += 1
-            tiles[idx + 1] += 1
-
-    # Gap pair (e.g., 13, 24) for number tiles
-    if idx < 27 and idx % 9 <= 6 and can_add_partial:
-        if tiles[idx] >= 1 and tiles[idx + 2] >= 1:
-            tiles[idx] -= 1
-            tiles[idx + 2] -= 1
-            _backtrack(tiles, idx, mentsu, partial + 1, max_mentsu, best)
-            tiles[idx] += 1
-            tiles[idx + 2] += 1
-
-    # Skip this tile entirely
-    _backtrack(tiles, idx + 1, mentsu, partial, max_mentsu, best)
+        if not get_waiting_tiles(tiles_34):
+            return 1
+    return best
 
 
 def shanten_chiitoi(tiles_34: List[int]) -> int:

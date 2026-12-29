@@ -16,6 +16,7 @@ TRANSLATIONS = {
     "msg.goodbye": "さようなら！",
     "msg.game_exit": "ゲーム終了",
     "msg.round_error": "局異常終了",
+    "replay.invalid": "牌譜を読み込めません",
     "msg.log_saved": "対局ログ保存: {path}",
     "msg.session_id": "対局ID: {id}",
 
@@ -27,7 +28,7 @@ TRANSLATIONS = {
     "action.chi": "[C] チー",
     "action.kan": "[K] カン",
     "action.kita": "[N] 北抜き",
-    "action.kyuushu": "[9] 九種九牌",
+    "action.kyuushu": "[q] 九種九牌",
     "action.skip": "[S] スキップ",
 
     # === Prompts ===
@@ -47,7 +48,7 @@ TRANSLATIONS = {
     "prompt.action_chi": "c=チー",
     "prompt.action_kan": "k=カン",
     "prompt.action_kita": "n=北抜き",
-    "prompt.action_kyuushu": "9=九種九牌",
+    "prompt.action_kyuushu": "q=九種九牌",
     "prompt.action_discard": "数字=捨牌",
     "prompt.action_skip": "s=スキップ",
 
@@ -195,6 +196,15 @@ TRANSLATIONS = {
     "yaku.三色同順": "三色同順",
     "yaku.三色同刻": "三色同刻",
     "yaku.対対和": "対対和",
+    "yaku.三槓子": "三槓子",
+    "draw.nagashi": "流し満貫",
+    "prompt.choose_kan": "槓を選択",
+    "prompt.choose_pon": "ポンを選択",
+    "msg.invalid_discard": "その牌は切れません",
+    "msg.log_error": "ログ保存失敗",
+    "label.offered": "対象牌",
+    "label.chankan": "搶槓",
+    "label.kita": "抜き北",
     "yaku.三暗刻": "三暗刻",
     "yaku.混老頭": "混老頭",
     "yaku.小三元": "小三元",

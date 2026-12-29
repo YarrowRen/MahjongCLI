@@ -1,7 +1,8 @@
 """Tile definition with dual encoding (136/34) and red dora support."""
 
+from dataclasses import dataclass
 from enum import IntEnum
-from typing import List, Optional
+from typing import List
 
 
 class TileSuit(IntEnum):
@@ -30,32 +31,30 @@ TILE_NAMES_34 = [
 ]
 
 
+@dataclass(frozen=True, slots=True, init=False, eq=False)
 class Tile:
     """Immutable tile with 136 encoding (unique identity) and 34 encoding (algorithm use)."""
-    __slots__ = ('_id', '_index34', '_suit', '_number', '_is_red')
+    _id: int
+    _index34: int
+    _suit: TileSuit
+    _number: int
+    _is_red: bool
 
     def __init__(self, tile_id: int):
-        if not (0 <= tile_id < 136):
+        if not isinstance(tile_id, int) or not 0 <= tile_id < 136:
             raise ValueError(f"tile_id must be 0..135, got {tile_id}")
-        self._id = tile_id
-        self._index34 = tile_id // 4
-        # Determine suit and number
-        if self._index34 < 9:
-            self._suit = TileSuit.MAN
-            self._number = self._index34 + 1
-        elif self._index34 < 18:
-            self._suit = TileSuit.PIN
-            self._number = self._index34 - 9 + 1
-        elif self._index34 < 27:
-            self._suit = TileSuit.SOU
-            self._number = self._index34 - 18 + 1
-        elif self._index34 < 31:
-            self._suit = TileSuit.WIND
-            self._number = self._index34 - 27 + 1  # 1=東,2=南,3=西,4=北
+        index = tile_id // 4
+        if index < 27:
+            suit, number = TileSuit(index // 9), index % 9 + 1
+        elif index < 31:
+            suit, number = TileSuit.WIND, index - 26
         else:
-            self._suit = TileSuit.DRAGON
-            self._number = self._index34 - 31 + 1  # 1=白,2=發,3=中
-        self._is_red = tile_id in RED_DORA_IDS
+            suit, number = TileSuit.DRAGON, index - 30
+        object.__setattr__(self, "_id", tile_id)
+        object.__setattr__(self, "_index34", index)
+        object.__setattr__(self, "_suit", suit)
+        object.__setattr__(self, "_number", number)
+        object.__setattr__(self, "_is_red", tile_id in RED_DORA_IDS)
 
     @property
     def id(self) -> int:
@@ -182,53 +181,41 @@ def next_tile_index(index34: int, is_sanma: bool = False) -> int:
         return 31 + (index34 - 31 + 1) % 3
 
 
-def make_tiles_from_string(s: str) -> List[Tile]:
-    """Parse a shorthand string like '123m456p789s東南西北' into tiles.
+def parse_tile_str(name: str) -> Tile:
+    """Decode one stable log symbol. Normal fives always exclude the red ID."""
+    if name in ("0m", "0p", "0s"):
+        return ALL_TILES_136[16 + 36 * "mps".index(name[1])]
+    first = TILE_NAMES_34.index(name) * 4
+    return ALL_TILES_136[first + (first in RED_DORA_IDS)]
 
-    Uses the first available tile_id for each tile (no red dora by default).
-    For red dora, use '0m', '0p', '0s'.
-    """
-    tiles = []
-    numbers = []
-    i = 0
-    while i < len(s):
-        ch = s[i]
-        if ch.isdigit():
-            numbers.append(int(ch))
-            i += 1
-        elif ch in ('m', 'p', 's'):
-            suit_offset = {'m': 0, 'p': 9, 's': 18}[ch]
-            for n in numbers:
-                if n == 0:
-                    # Red dora
-                    red_ids = {'m': RED_FIVE_MAN, 'p': RED_FIVE_PIN, 's': RED_FIVE_SOU}
-                    tiles.append(ALL_TILES_136[red_ids[ch]])
-                else:
-                    index34 = suit_offset + n - 1
-                    tiles.append(ALL_TILES_136[index34 * 4])
-            numbers = []
-            i += 1
-        elif ch == '東':
-            tiles.append(ALL_TILES_136[27 * 4])
-            i += 1
-        elif ch == '南':
-            tiles.append(ALL_TILES_136[28 * 4])
-            i += 1
-        elif ch == '西':
-            tiles.append(ALL_TILES_136[29 * 4])
-            i += 1
-        elif ch == '北':
-            tiles.append(ALL_TILES_136[30 * 4])
-            i += 1
-        elif ch == '白':
-            tiles.append(ALL_TILES_136[31 * 4])
-            i += 1
-        elif ch == '發':
-            tiles.append(ALL_TILES_136[32 * 4])
-            i += 1
-        elif ch == '中':
-            tiles.append(ALL_TILES_136[33 * 4])
-            i += 1
+
+def make_tiles_from_string(s: str) -> List[Tile]:
+    """Parse 123m456p789s東南西北, allocating distinct physical copies per hand."""
+    used = set()
+    result = []
+    digits = ""
+    for ch in s:
+        if ch.isspace():
+            continue
+        if ch in "0123456789":
+            digits += ch
+            continue
+        if ch in "mps" and digits:
+            names = [n + ch for n in digits]
+            digits = ""
+        elif not digits and ch in TILE_NAMES_34[27:]:
+            names = [ch]
         else:
-            i += 1
-    return tiles
+            raise ValueError(f"Invalid tile group in {s!r}")
+        for name in names:
+            first = parse_tile_str(name)
+            tile_id = first.id
+            while tile_id in used:
+                tile_id += 1
+            if tile_id // 4 != first.index34 or (first.is_red and tile_id != first.id):
+                raise ValueError(f"Too many copies of {name} in {s!r}")
+            used.add(tile_id)
+            result.append(ALL_TILES_136[tile_id])
+    if digits:
+        raise ValueError(f"Missing suit in {s!r}")
+    return result

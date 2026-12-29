@@ -78,6 +78,7 @@ def get_draw_message(draw_type: str) -> str:
     """Get the localized draw message for a draw type."""
     key_map = {
         "exhaustive": "draw.exhaustive",
+        "nagashi": "draw.nagashi",
         "4wind": "draw.4wind",
         "4kan": "draw.4kan",
         "4riichi": "draw.4riichi",

@@ -1,6 +1,6 @@
 # 🀄️ Japanese Riichi Mahjong - Terminal CLI
 
-A fully-featured Japanese Riichi Mahjong terminal CLI game supporting 4-player (yonma) and 3-player (sanma) modes, with multilingual interface (Chinese/Japanese/English), built with Python + Rich.
+A Japanese Riichi Mahjong terminal CLI game supporting 4-player (yonma) and 3-player (sanma) modes, with multilingual interface (Chinese/Japanese/English), built with Python + Rich.
 
 [![PyPI](https://img.shields.io/pypi/v/riichi-mahjong-cli)](https://pypi.org/project/riichi-mahjong-cli/)
 [![PyPI Downloads](https://static.pepy.tech/personalized-badge/riichi-mahjong-cli?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/riichi-mahjong-cli)
@@ -21,14 +21,14 @@ A fully-featured Japanese Riichi Mahjong terminal CLI game supporting 4-player (
 
 - **4-Player Mahjong** - Hanchan (half game) / Tonpuusen (east-only)
 - **3-Player Mahjong** - Hanchan / Tonpuusen (no 2m-8m, no chi, kita)
-- **Complete Rule Engine** - 30+ yaku detection, fu calculation, scoring
+- **Rule Engine** - 30+ yaku detection, fu calculation, scoring
 - **Greedy AI Opponents** - Shanten-based AI with basic defense
 - **Spectator Mode** - AI vs AI auto-play
 - **Multilingual** - Chinese, Japanese, and English interface
 - **Colored Tiles** - Rich terminal rendering; red fives shown in orange, draw tile and call/ron target tile highlighted
 - **A+B Time Control** - Base + bank seconds per action, real-time countdown with per-second refresh (unlimited by default)
 - **Game Replay** - Browse finished games and step through every action in god view (menu option 7)
-- **Game Logs** - Every finished game is recorded as JSON under `logs/` (full wall, all actions, results)
+- **Game Logs** - Every finished game is recorded as JSON in the user data directory (full wall, all actions, results)
 - **Adjustable AI Speed** - 1s / 3s / 5s / random delay presets in Settings
 
 ## Install
@@ -75,7 +75,7 @@ pytest tests/
 | `c` | Chi |
 | `k` | Kan (concealed/added/open) |
 | `n` | Kita (3-player only) |
-| `9` | Nine-tile draw |
+| `q` | Nine terminals and honors draw (9 always selects a tile) |
 | `s` | Skip |
 
 ### Replay Controls
@@ -109,7 +109,12 @@ game/
 │   │   └── furiten.py          # Furiten detection
 │   ├── engine/                 # Game engine
 │   │   ├── game.py             # Hanchan/Tonpuusen management
-│   │   ├── round.py            # Single round flow control
+│   │   ├── round.py            # Round state and mutations
+│   │   ├── moves.py            # Legal choices
+│   │   ├── action_validator.py # Action validation and kuikae
+│   │   ├── turns.py            # Shared live and XML decision loop
+│   │   ├── settlement.py       # Honba, deposits, liability and draws
+│   │   ├── progression.py      # End conditions and extensions
 │   │   ├── action.py           # Action definitions
 │   │   ├── event.py            # Event bus
 │   │   ├── game_logger.py      # Game logging
@@ -135,7 +140,7 @@ game/
 │           ├── zh.py           # Chinese translations
 │           ├── ja.py           # Japanese translations
 │           └── en.py           # English translations
-├── tests/                      # Unit tests (168 cases)
+├── tests/                      # Unit and integration tests
 └── data/
     └── scoring_table.json      # Han/fu → points lookup table
 ```
@@ -146,7 +151,7 @@ game/
 Riichi, Menzen Tsumo, Tanyao, Pinfu, Iipeikou, Yakuhai (round/seat wind, dragons), Ippatsu, Haitei, Houtei, Rinshan Kaihou, Chankan
 
 ### 2 Han
-Double Riichi, Chanta, Ittsu, Sanshoku Doujun, Sanshoku Doukou, Toitoi, San Ankou, Honroutou, Shousangen, Chiitoitsu
+Double Riichi, Chanta, Ittsu, Sanshoku Doujun, Sanshoku Doukou, Toitoi, San Ankou, San Kantsu, Honroutou, Shousangen, Chiitoitsu
 
 ### 3 Han
 Honitsu, Junchan, Ryanpeikou
@@ -157,36 +162,23 @@ Chinitsu
 ### Yakuman
 Kokushi Musou, Suu Ankou, Daisangen, Shousuushii, Daisuushii, Tsuuiisou, Chinroutou, Ryuuiisou, Chuuren Poutou, Suukantsu, Tenhou, Chiihou
 
-## Rule Engine Verification
+## Default rules and verification
 
-The rule engine has been verified against **1,000 real games** from [Tenhou](https://tenhou.net/) (the most popular online Japanese Mahjong platform). All 1,000 replays pass with 100% consistency.
+The `ranked-v1` profile follows [Tenhou ranked play](https://tenhou.net/man/) as a reference. Four players start at 25,000 with a 30,000 target and a 3,000 noten pool. Three players start at 35,000 with a 40,000 target and a 2,000 noten pool. In sanma, opponents can win on extracted North tiles, and extractions share up to eight replacements with kans. Three riichi declarations or matching wind discards do not abort a three-player hand.
 
-### Verification Process
+Both modes prohibit kuikae, delay open kan indicators and give honba and deposits to the nearest winner on double ron. A leading final dealer at the target can finish on a win or tenpai. Games below target can extend by one wind. Rankings use raw scores with starting seat order breaking ties. Configure options through `GameConfig(rules=RuleSet(...))` in Python.
 
-1. **Parse** Tenhou mjlog XML replay files into structured event streams (draws, discards, melds, riichi, agari, ryuukyoku)
-2. **Reconstruct** the exact tile wall order from the replay data (initial hands, draw sequence, dead wall)
-3. **Replay** each round step-by-step through our engine, feeding the same actions from the replay
-4. **Validate** at every step:
-   - Each draw, discard, meld, and riichi is legal according to the engine's rule checks
-   - Ron/tsumo legality (furiten, valid yaku, score calculation)
-   - Final scoring matches Tenhou's results (fu, han, points, payments)
-   - Ryuukyoku (draw) tenpai status and point transfers match
+Version 2 JSON logs default to `~/.local/share/riichi-mahjong-cli/logs`. Set `XDG_DATA_HOME` or override the directory with `RIICHI_LOG_DIR`. The replay browser also scans legacy `logs/` unless the override is set. Logs include physical tile IDs, starting scores, accepted deposits, indicator reveals and net changes by seat.
 
 ```bash
-# Run Tenhou replay verification
-pytest tests/tenhou_replay/ -v
+python -m pytest -q -rs
+python -m pytest tests/test_review.py tests/test_engine_contracts.py tests/tenhou_replay/test_synthetic.py
+TENHOU_XML_DIR=/path/to/xml python -m pytest tests/tenhou_replay/ -v
 ```
 
-```
-tests/tenhou_replay/test_tenhou_replay.py - 1000 passed
-```
+Synthetic XML and negative controls ship with the project. The local 2026-12-29 regression run covered 1,093 Tenhou matches (8,578 hands) and 200 RiichiLab matches (1,963 hands). The fixed samples passed after corrections. See the [sampling method, first-run discrepancies and limits (Chinese)](docs/CORPUS-CN.md).
 
-### What This Proves
-
-- Yaku detection, fu calculation, and scoring are correct for real-world game scenarios
-- Furiten rules (discard furiten, temporary furiten, riichi furiten) behave correctly
-- Meld legality (chi, pon, kan) matches Tenhou's rule interpretation
-- Edge cases (haitei, houtei, rinshan, chankan, double riichi) are handled correctly
+External data and manifests stay local. Pytest checks standalone logs and one match per available mode and source. Without local data only external checks are skipped. An explicitly configured empty directory raises an error. Replay the full local manifests with `python -m tests.corpus.run tenhou --reuse` or `python -m tests.corpus.run mjai --reuse`.
 
 ## Design Highlights
 
@@ -223,4 +215,4 @@ This project was **fully implemented by [Claude Code](https://claude.ai/claude-c
 
 ### Later Iterations
 
-All subsequent versions were also implemented by Claude Code, including: multilingual interface and PyPI release (v1.1.0), the A+B time control system and settings menu (v1.1.x), rule-engine verification against 1,000 real Tenhou games, a full engine audit in 2026-06 (fixed tenhou/chankan/kita-dora/riichi-stick-conservation bugs, removed dead code, enforced layering, added LRU caching), the step-by-step game replay feature, and UI improvements (AI riichi tile marker fix, orange red-five tiles, call/ron target highlighting, restructured result screen).
+Earlier releases added multilingual interface and PyPI release (v1.1.0), the A+B time control system and settings menu (v1.1.x), a Tenhou replay verifier, a full engine audit in 2026-06 (fixed tenhou/chankan/kita-dora/riichi-stick-conservation bugs, removed dead code, enforced layering, added LRU caching), the step-by-step game replay feature, and UI improvements (AI riichi tile marker fix, orange red-five tiles, call/ron target highlighting, restructured result screen).

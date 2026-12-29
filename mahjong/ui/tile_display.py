@@ -2,16 +2,7 @@
 
 from rich.text import Text
 
-from mahjong.core.tile import Tile, TileSuit, TILE_NAMES_34
-
-
-# Internal short names (stable, language-independent, used by game_logger)
-TILE_SHORT_NAMES = [
-    "1m", "2m", "3m", "4m", "5m", "6m", "7m", "8m", "9m",
-    "1p", "2p", "3p", "4p", "5p", "6p", "7p", "8p", "9p",
-    "1s", "2s", "3s", "4s", "5s", "6s", "7s", "8s", "9s",
-    "東", "南", "西", "北", "白", "發", "中",
-]
+from mahjong.core.tile import Tile, TileSuit
 
 
 def get_tile_short_names() -> list:
@@ -66,11 +57,8 @@ def tile_to_rich_text(tile: Tile, highlight: bool = False) -> Text:
 
 
 def tile_to_simple_str(tile: Tile) -> str:
-    """Simple string representation of a tile (stable, for logging)."""
-    if tile.is_red:
-        suit_char = {TileSuit.MAN: 'm', TileSuit.PIN: 'p', TileSuit.SOU: 's'}
-        return f"0{suit_char[tile.suit]}"
-    return TILE_SHORT_NAMES[tile.index34]
+    """Stable symbol for logs, independent of locale."""
+    return tile.name
 
 
 def tile_to_display_str(tile: Tile) -> str:
